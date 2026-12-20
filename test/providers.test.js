@@ -1,0 +1,105 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const providers = require('../office/providers');
+const { createState } = require('../office/state');
+const { parseEvent } = require('../office/pipe');
+
+const UUID = '22222222-2222-2222-2222-222222222222';
+const base = (hook_event_name, extra = {}) => ({ hook_event_name, session_id: 's1', cwd: 'C:\\dev\\App', ...extra });
+const newState = () => createState({ saved: null, getTeams: () => [], getAgentConfig: () => ({ names: { 'codex:explorer': 'Vera' }, pool: ['Pol', 'Lia'] }) });
+const run = (s, provider, raw) => {
+  const slim = providers.get(provider).normalize(raw);
+  return slim && s.apply(parseEvent(JSON.stringify({ ...slim, provider })));
+};
+
+test('solo se admiten los proveedores conocidos', () => {
+  assert.deepEqual(providers.ids, ['claude', 'codex', 'gemini']);
+  assert.equal(providers.get('chatgpt'), null);
+  assert.equal(providers.get('__proto__'), null);
+});
+
+test('Claude conserva el formato de siempre', () => {
+  const out = providers.get('claude').normalize(base('PreToolUse', { tool_name: 'Agent', tool_use_id: 't1', tool_input: { subagent_type: 'Explore', description: 'Buscar' } }));
+  assert.deepEqual([out.tool_name, out.tool_input.subagent_type, out.tool_input.description], ['Agent', 'Explore', 'Buscar']);
+});
+
+test('Codex: spawn_agent se ve como un subagente que trabaja en segundo plano', () => {
+  const codex = providers.get('codex');
+  const pre = codex.normalize(base('PreToolUse', { tool_name: 'spawn_agent', tool_use_id: 'c1', tool_input: { agent_type: 'explorer', message: 'Busca los tests' } }));
+  assert.deepEqual([pre.tool_name, pre.tool_input.subagent_type, pre.tool_input.description], ['Agent', 'explorer', 'Busca los tests']);
+  const post = codex.normalize(base('PostToolUse', { tool_name: 'spawn_agent', tool_use_id: 'c1', tool_input: {}, tool_response: { agent_id: 'abc12345xyz' } }));
+  assert.equal(post.async_launched, true);
+  assert.equal(post.launched_agent_id, 'abc12345xyz');
+});
+
+test('Codex: un subagente aparece, se enlaza y termina con SubagentStop', () => {
+  const s = newState();
+  run(s, 'codex', base('UserPromptSubmit', { prompt: 'revisa' }));
+  run(s, 'codex', base('PreToolUse', { tool_name: 'spawn_agent', tool_use_id: 'c1', tool_input: { agent_type: 'explorer', message: 'Busca' } }));
+  run(s, 'codex', base('PostToolUse', { tool_name: 'spawn_agent', tool_use_id: 'c1', tool_input: {}, tool_response: 'ok' }));
+  const room = run(s, 'codex', base('SubagentStart', { agent_id: 'ag1', agent_type: 'explorer' }));
+  assert.equal(room.provider, 'codex');
+  assert.deepEqual([room.agents.c1.name, room.agents.c1.status, room.agents.c1.agentId], ['Vera', 'trabajando', 'ag1']);
+  run(s, 'codex', base('SubagentStop', { agent_id: 'ag1', agent_type: 'explorer' }));
+  assert.equal(room.agents.c1.status, 'terminado');
+});
+
+test('Gemini: sus eventos se traducen a los de la oficina', () => {
+  const g = providers.get('gemini');
+  assert.equal(g.normalize(base('BeforeAgent', { prompt: 'hola' })).hook_event_name, 'UserPromptSubmit');
+  assert.equal(g.normalize(base('BeforeTool', { tool_name: 'read_file', tool_input: {} })).hook_event_name, 'PreToolUse');
+  assert.equal(g.normalize(base('AfterAgent', { prompt: 'x', prompt_response: 'y' })).hook_event_name, 'Stop');
+  assert.equal(g.normalize(base('BeforeModel')), null); // no interesa a la oficina
+  assert.equal(g.stdout, '{}'); // Gemini espera JSON por la salida estándar
+});
+
+test('Gemini: un subagente sin tool_use_id se cierra al acabar su herramienta', () => {
+  const s = newState();
+  run(s, 'gemini', base('BeforeAgent', { prompt: 'investiga' }));
+  let room = run(s, 'gemini', base('BeforeTool', { tool_name: 'codebase_investigator', tool_input: { objective: 'Mapear el código' } }));
+  const [a] = Object.values(room.agents);
+  assert.deepEqual([a.type, a.description, a.status], ['codebase_investigator', 'Mapear el código', 'trabajando']);
+  room = run(s, 'gemini', base('AfterTool', { tool_name: 'codebase_investigator', tool_input: {}, tool_response: { llmContent: 'hecho' } }));
+  assert.equal(Object.values(room.agents)[0].status, 'terminado');
+});
+
+test('la tubería descarta un proveedor desconocido', () => {
+  assert.equal(parseEvent(JSON.stringify({ ...base('Stop'), provider: 'codex' })).provider, 'codex');
+  assert.equal(parseEvent(JSON.stringify({ ...base('Stop'), provider: 'otro' })).provider, undefined);
+});
+
+test('argumentos para empezar y retomar en cada CLI', () => {
+  const args = id => ['new', 'pick', 'resume'].map(m => providers.get(id).argsFor(m, UUID));
+  assert.deepEqual(args('claude'), [[], ['--resume'], ['--resume', UUID]]);
+  assert.deepEqual(args('codex'), [[], ['resume'], ['resume', UUID]]);
+  assert.deepEqual(args('gemini'), [[], ['--resume'], ['--resume', UUID]]);
+  assert.deepEqual(providers.get('codex').argsFor('resume', 'x; rm -rf'), []); // nada raro llega a la línea de órdenes
+});
+
+test('Codex y Gemini se buscan en el PATH; los .cmd se abren con cmd.exe', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agp-bin-'));
+  const win = process.platform === 'win32';
+  const file = path.join(dir, win ? 'codex.cmd' : 'codex');
+  fs.writeFileSync(file, '');
+  const found = providers.get('codex').findBinary(os.homedir(), { PATH: dir });
+  assert.equal(found, file);
+  assert.equal(providers.get('gemini').findBinary(path.join(dir, 'x'), { PATH: path.join(dir, 'nada') }), null);
+  const cmd = providers.launch(file, ['resume'], { ComSpec: 'C:\\Windows\\cmd.exe' });
+  if (win) assert.deepEqual(cmd, { file: 'C:\\Windows\\cmd.exe', args: ['/d', '/c', file, 'resume'] });
+  else assert.deepEqual(cmd, { file, args: ['resume'] });
+});
+
+test('una ruta con caracteres especiales de cmd no se lanza', { skip: process.platform !== 'win32' }, () => {
+  assert.throws(() => providers.launch('C:\\Users\\A&B\\npm\\codex.cmd', []), /cmd\.exe/);
+  assert.doesNotThrow(() => providers.launch('C:\\Users\\A&B\\codex.exe', []));
+});
+
+test('no se buscan binarios en carpetas relativas ni de red', () => {
+  const { findIn } = require('../office/providers/common');
+  assert.equal(findIn(['.', 'node_modules', '\\\\equipo\\share'], ['package.json']), null);
+});

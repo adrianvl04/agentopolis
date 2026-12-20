@@ -15,7 +15,8 @@ const { createLogoArtist } = require('./logo');
 const { createState } = require('./state');
 const { projectKey, groupProjects } = require('./projects');
 const { createTerminals, findClaude } = require('./terminals');
-const { listen } = require('./pipe');
+const { listen, isLocalDir } = require('./pipe');
+const providers = require('./providers');
 
 const STATE_FILE = path.join(DATA, 'state.json');
 const PROJECTS_FILE = path.join(DATA, 'projects.json');
@@ -54,7 +55,7 @@ const office = createState({
 const rooms = office.state.rooms;
 
 const savedProjects = readJson(PROJECTS_FILE, []);
-let pinned = Array.isArray(savedProjects) ? savedProjects.filter(p => typeof p === 'string' && path.isAbsolute(p)) : [];
+let pinned = Array.isArray(savedProjects) ? savedProjects.filter(p => isLocalDir(p) && path.isAbsolute(p)) : [];
 
 let saveTimer = null;
 function save() {
@@ -65,7 +66,7 @@ function save() {
 // ---------- terminales ----------
 const terminals = createTerminals({
   spawn: (...args) => require('node-pty').spawn(...args), // se carga al abrir la primera
-  claudePath: () => findClaude(os.homedir()),
+  binaryFor: id => providers.get(id).findBinary(os.homedir(), process.env),
   env: process.env,
   emit,
   getRoom: id => rooms[id],
@@ -79,7 +80,8 @@ function emitProjects() { emit({ type: 'projects', projects: projects() }); }
 
 // ---------- mensajes de la ventana ----------
 function addProject(dir) {
-  if (typeof dir !== 'string' || !path.isAbsolute(dir) || !fs.existsSync(dir)) return;
+  // isLocalDir antes de existsSync: mirar una ruta de red mandaría las credenciales de Windows a otro equipo
+  if (!isLocalDir(dir) || !path.isAbsolute(dir) || !fs.existsSync(dir)) return;
   const key = projectKey(dir);
   if (!pinned.some(p => projectKey(p) === key)) {
     pinned = [...pinned, dir];
@@ -102,9 +104,9 @@ function removeProject(key) {
   emitProjects();
 }
 
-function openTerminal({ key, mode, cols, rows: lines }) {
+function openTerminal({ key, mode, provider, cols, rows: lines }) {
   const p = projects().find(x => x.key === key); // solo carpetas que ya están en la oficina
-  if (p) terminals.open({ key: p.key, cwd: p.cwd, mode, cols, rows: lines });
+  if (p) terminals.open({ key: p.key, cwd: p.cwd, mode, provider: providers.get(provider) ? provider : providers.DEFAULT, cols, rows: lines });
   else emit({ type: 'term:error', key, text: 'Ese proyecto ya no está en la oficina. Vuelve a añadirlo.' });
 }
 
@@ -168,7 +170,7 @@ function onHookEvent(ev) {
 }
 listen(pipePath({ create: true }), onHookEvent, err => {
   console.error(`Tubería: ${err.message}`);
-  warning = { type: 'warning', text: 'La oficina no puede recibir la actividad de Claude Code. ¿Hay otra copia abierta?' };
+  warning = { type: 'warning', text: 'La oficina no puede recibir la actividad de los CLI. ¿Hay otra copia abierta?' };
   emit(warning);
 });
 

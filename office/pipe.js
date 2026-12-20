@@ -1,8 +1,9 @@
-// Agentopolis: tubería local por la que los hooks de Claude Code mandan sus eventos.
+// Agentopolis: tubería local por la que los hooks de Claude Code, Codex o Gemini mandan sus eventos.
 // Solo admite eventos visuales: desde aquí no se puede abrir una terminal ni escribir en ella.
 'use strict';
 
 const net = require('net');
+const providers = require('./providers');
 
 const MAX_BYTES = 512 * 1024;
 const IDLE_MS = 5000;
@@ -12,6 +13,7 @@ const TEXT_FIELDS = ['cwd', 'tool_name', 'tool_use_id', 'agent_id', 'agent_type'
 const SAFE_ID = /^[\w-]{1,128}$/;
 // solo carpetas locales: abrir una ruta de red mandaría las credenciales de Windows a otro equipo
 const LOCAL_DIR = process.platform === 'win32' ? /^[a-z]:[\\/]/i : /^\//;
+const isLocalDir = dir => typeof dir === 'string' && LOCAL_DIR.test(dir);
 const RESERVED = new Set(['__proto__', 'constructor', 'prototype']);
 const okId = v => typeof v === 'string' && SAFE_ID.test(v) && !RESERVED.has(v);
 
@@ -22,7 +24,8 @@ function parseEvent(line) {
   if (raw.tool_use_id !== undefined && !okId(raw.tool_use_id)) return null;
   const ev = { hook_event_name: raw.hook_event_name, session_id: raw.session_id };
   for (const k of TEXT_FIELDS) if (typeof raw[k] === 'string') ev[k] = raw[k];
-  if (ev.cwd && !LOCAL_DIR.test(ev.cwd)) delete ev.cwd;
+  if (ev.cwd && !isLocalDir(ev.cwd)) delete ev.cwd;
+  if (providers.get(raw.provider)) ev.provider = raw.provider;
   if (raw.async_launched === true) ev.async_launched = true;
   if (typeof raw.background === 'boolean') ev.background = raw.background;
   if (raw.tool_input && typeof raw.tool_input === 'object') {
@@ -54,4 +57,4 @@ function listen(pipe, onEvent, onError) {
   return server;
 }
 
-module.exports = { parseEvent, listen };
+module.exports = { parseEvent, listen, isLocalDir };

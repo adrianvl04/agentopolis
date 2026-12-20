@@ -5,6 +5,7 @@ import { connected, loadConfig, on, pickFolder, send } from './bridge.js';
 import { showProject } from './terminal.js';
 import { freeRect, frustum, isFolded } from './viewport.js';
 import { openSetup } from './setup.js';
+import { providerOf } from './providers.js';
 
 // ---------------------------------------------------------------- utilidades
 const $ = s => document.querySelector(s);
@@ -409,7 +410,7 @@ function renderPanels() {
   fadeRooms();
   const live = project ? project.live.map(id => rooms[id]).filter(Boolean) : [];
   setHtml($('#sessions'), live.length > 1
-    ? live.map(r => `<button class="chip ${cur && r.id === cur.id ? 'on' : ''}" data-id="${esc(r.id)}" title="${esc(r.iris.task)}">${r.term ? 'Oficina' : 'IDE'} · ${hhmm(r.startedAt).slice(0, 5)}</button>`).join('') : '');
+    ? live.map(r => `<button class="chip ${cur && r.id === cur.id ? 'on' : ''}" data-id="${esc(r.id)}" title="${esc(r.iris.task)}">${esc(providerOf(r.provider).short)} · ${r.term ? 'Oficina' : 'IDE'} · ${hhmm(r.startedAt).slice(0, 5)}</button>`).join('') : '');
   $('#welcome').style.display = project ? 'none' : 'block';
 
   const agents = cur ? Object.values(cur.agents).sort((a, b) => (a.status === 'trabajando' ? 0 : 1) - (b.status === 'trabajando' ? 0 : 1) || b.startedAt - a.startedAt) : [];
@@ -422,7 +423,7 @@ function renderPanels() {
 
   const irisS = st(cur.iris.status);
   $('#agents').innerHTML =
-    `<div class="agent boss">${avatar('Iris', true)}<div><div class="n">Iris</div><div class="s"><span class="sd" style="background:${irisS.c}"></span>${esc(irisS.t)}${cur.iris.lastTool ? ` · ${esc(cur.iris.lastTool)}` : ''}</div><div class="t">${esc(roleOf('Iris') || 'Coordinadora')} · ${esc(cur.project)}</div></div></div>` +
+    `<div class="agent boss">${avatar('Iris', true)}<div><div class="n">Iris</div><div class="s"><span class="sd" style="background:${irisS.c}"></span>${esc(irisS.t)}${cur.iris.lastTool ? ` · ${esc(cur.iris.lastTool)}` : ''}</div><div class="t">${esc(roleOf('Iris') || 'Coordinadora')} · ${esc(cur.project)} · ${esc(providerOf(cur.provider).short)}</div></div></div>` +
     agents.map(a => { const s = st(a.status); return `<div class="agent ${a.status !== 'trabajando' ? 'done' : ''}">${avatar(a.name)}<div><div class="n">${esc(a.name)}</div><div class="s"><span class="sd" style="background:${s.c}"></span>${esc(s.t)}${a.status === 'trabajando' && a.lastTool ? ` · ${esc(a.lastTool)}` : ''}</div><div class="t" title="${esc(a.type)}">${roleOf(a.name) ? `${esc(roleOf(a.name))} · ` : ''}${esc(a.type)}</div></div></div>`; }).join('');
 
   const turnAgents = agents.filter(a => a.turn === cur.turn);

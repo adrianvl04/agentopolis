@@ -1,0 +1,46 @@
+// Agentopolis: Gemini CLI. Sus eventos tienen otros nombres y no traen tool_use_id ni avisos
+// de subagente: un subagente es una herramienta más que termina cuando acaba esa herramienta.
+'use strict';
+
+const path = require('path');
+const { slimEvent, findIn, pathDirs, resumeArgs, firstText, IS_WIN } = require('./common');
+
+const EVENTS = {
+  SessionStart: 'SessionStart',
+  BeforeAgent: 'UserPromptSubmit',
+  BeforeTool: 'PreToolUse',
+  AfterTool: 'PostToolUse',
+  AfterAgent: 'Stop',
+  SessionEnd: 'SessionEnd'
+};
+// herramientas de Gemini CLI que delegan en un subagente
+const AGENT_TOOLS = new Set(['delegate_to_agent', 'codebase_investigator']);
+const NAMES = IS_WIN ? ['gemini.exe', 'gemini.cmd'] : ['gemini'];
+
+const agentInput = (input, tool) => {
+  const prompt = firstText(input.objective, input.prompt, input.query, input.task);
+  return {
+    subagent_type: firstText(input.agent_name, input.subagent_type) || tool,
+    description: firstText(input.description, prompt && prompt.split('\n')[0]),
+    prompt
+  };
+};
+
+function normalize(raw) {
+  const name = Object.prototype.hasOwnProperty.call(EVENTS, raw.hook_event_name) ? EVENTS[raw.hook_event_name] : null;
+  if (!name) return null;
+  const agent = AGENT_TOOLS.has(raw.tool_name);
+  return slimEvent({ ...raw, hook_event_name: name, ...(agent ? { tool_name: 'Agent', original_tool_name: raw.tool_name } : {}) }, { agentInput });
+}
+
+module.exports = {
+  id: 'gemini',
+  label: 'Gemini',
+  missing: 'No encuentro Gemini CLI. Instálalo con «npm i -g @google/gemini-cli» y ábrelo una vez para iniciar sesión.',
+  env: {},
+  stdout: '{}', // Gemini lee la salida de cada hook como JSON
+  normalize,
+  // primero la carpeta global de npm, donde lo deja «npm i -g»; después el PATH
+  findBinary: (home, env = process.env) => findIn([env.APPDATA && path.join(env.APPDATA, 'npm'), ...pathDirs(env)], NAMES),
+  argsFor: resumeArgs(['--resume'], id => ['--resume', id])
+};

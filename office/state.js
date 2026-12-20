@@ -1,4 +1,4 @@
-// Agentopolis: estado de las salas (una por sesión de Claude Code) a partir de los eventos de los hooks.
+// Agentopolis: estado de las salas (una por sesión de Claude Code, Codex o Gemini) a partir de los eventos de los hooks.
 'use strict';
 
 const path = require('path');
@@ -39,7 +39,7 @@ function createState({ saved, getTeams, getAgentConfig }) {
     const short = String(type).split(':').pop();
     const names = getAgentConfig().names || {};
     const busyNames = new Set(Object.values(room.agents).filter(a => a.status === 'trabajando').map(a => a.name));
-    const fixed = names[type] || names[short];
+    const fixed = names[`${room.provider}:${type}`] || names[`${room.provider}:${short}`] || names[type] || names[short];
     if (fixed && !busyNames.has(fixed)) return fixed;
     const pool = getAgentConfig().pool && getAgentConfig().pool.length ? getAgentConfig().pool : ['Agente'];
     const used = new Set([...busyNames, ...Object.values(names)]);
@@ -60,6 +60,7 @@ function createState({ saved, getTeams, getAgentConfig }) {
     if (!room) {
       room = state.rooms[id] = {
         id,
+        provider: ev.provider || 'claude',
         project: ev.cwd ? folderName(ev.cwd) : 'proyecto',
         cwd: ev.cwd || '',
         startedAt: Date.now(),
@@ -77,6 +78,7 @@ function createState({ saved, getTeams, getAgentConfig }) {
     room.closed = false;
     if (room.iris.status === 'fuera') room.iris.status = 'esperando'; // sesión retomada
     if (ev.term) room.term = ev.term; // sesión lanzada desde la terminal de la oficina
+    room.provider = ev.provider || room.provider || 'claude'; // salas guardadas antes de haber proveedores
     return room;
   }
 
@@ -123,6 +125,15 @@ function createState({ saved, getTeams, getAgentConfig }) {
   function findAgentByAgentId(room, agentId) {
     if (!agentId) return null;
     return Object.values(room.agents).find(a => a.agentId === agentId) || null;
+  }
+
+  // el puesto que abrió esta herramienta; Gemini no manda tool_use_id: el más antiguo de ese tipo en marcha
+  function agentOfCall(room, ev) {
+    if (ev.tool_use_id) return room.agents[ev.tool_use_id];
+    const type = (ev.tool_input && ev.tool_input.subagent_type) || null;
+    return Object.values(room.agents)
+      .filter(a => a.status === 'trabajando' && !a.background && (!type || a.type === type))
+      .sort((x, y) => x.startedAt - y.startedAt)[0];
   }
 
   function finishAgent(room, a, ok) {
@@ -206,7 +217,7 @@ function createState({ saved, getTeams, getAgentConfig }) {
 
       case 'PostToolUse':
         if (AGENT_TOOLS.has(tool)) {
-          const a = room.agents[ev.tool_use_id];
+          const a = agentOfCall(room, ev);
           // lanzado en segundo plano: devuelve al momento; se cierra con SubagentStop
           if (a && ev.async_launched) { a.background = true; if (ev.launched_agent_id) a.agentId = ev.launched_agent_id; }
           else if (a && !a.background) finishAgent(room, a, true);
@@ -214,7 +225,7 @@ function createState({ saved, getTeams, getAgentConfig }) {
         break;
 
       case 'PostToolUseFailure':
-        if (AGENT_TOOLS.has(tool)) finishAgent(room, room.agents[ev.tool_use_id], false);
+        if (AGENT_TOOLS.has(tool)) finishAgent(room, agentOfCall(room, ev), false);
         break;
 
       case 'Stop': {

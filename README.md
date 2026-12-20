@@ -1,6 +1,6 @@
 # 🏙️ Agentopolis
 
-**Oficina virtual 3D en directo para Claude Code.** La sesión principal, **Iris**, reparte el trabajo entre subagentes, y tú ves quién está trabajando en qué, en tiempo real. Es una aplicación de Windows, y desde ella también puedes usar Claude Code.
+**Oficina virtual 3D en directo para Claude Code, Codex (ChatGPT) y Gemini CLI.** La sesión principal, **Iris**, reparte el trabajo entre subagentes, y tú ves quién está trabajando en qué, en tiempo real. Es una aplicación de Windows, y desde ella también puedes usar esos CLI.
 
 ![Agentopolis](docs/captura.png)
 
@@ -8,14 +8,18 @@
 - 🪑 **Cada agente tiene su puesto**: va desde la mesa de Iris hasta su mesa, se sienta y teclea mientras trabaja.
 - 📋 **Panel en directo**: *Agentes activos*, *Tareas en curso* con progreso, y registro de actividad.
 - 🗂️ **Una pestaña por proyecto**: todas las conversaciones de una carpeta van juntas. Cambias de proyecto con un clic.
-- ⌨️ **Claude Code completo dentro**: una terminal integrada con modos, modelos, `/resume`, permisos, planes y skills.
+- ⌨️ **Tu CLI completo dentro**: una terminal integrada con Claude Code, Codex o Gemini, con sus modos, modelos, `/resume`, permisos y planes.
+- 🤝 **Varios proveedores**: cada sesión se ve con su etiqueta (Claude, Codex o Gemini). Cada CLI usa su propia cuenta; la oficina no guarda ni ve credenciales.
 - 🎨 **Tu propia oficina**: la primera vez eliges nombre, logo y estilo.
 - 🔒 **Local y sin puertos**: no hay servidor http. La página se carga del disco y los hooks hablan con la aplicación por una tubería de Windows que solo admite eventos visuales: desde fuera de la ventana no se puede escribir a Claude. La oficina no carga nada de internet; Claude Code se conecta a Anthropic como siempre.
-- 🧩 Funciona con los agentes integrados de Claude Code y combina muy bien con [ECC](https://github.com/affaan-m/ECC), que añade más de 70 agentes especializados.
+- 🧩 Funciona con los agentes integrados de Claude Code. Opcionalmente, combina con [ECC](https://github.com/affaan-m/ECC), un plugin de terceros que añade más de 70 agentes especializados.
 
 ## Requisitos
 
-- [Claude Code](https://claude.com/claude-code): CLI o extensión del IDE (VS Code, Antigravity, Cursor…).
+- Al menos uno de estos CLI, con tu propia cuenta:
+  - [Claude Code](https://claude.com/claude-code): CLI o extensión del IDE (VS Code, Antigravity, Cursor…).
+  - [Codex CLI](https://developers.openai.com/codex): `npm i -g @openai/codex`.
+  - [Gemini CLI](https://geminicli.com): `npm i -g @google/gemini-cli`.
 - **Node.js 18+**, y **Git** en el PATH.
 - **Windows 10/11 de 64 bits** con WebView2 (viene con Windows 11 y con Edge).
 
@@ -28,7 +32,7 @@
 /plugin install agentopolis@agentopolis
 ```
 
-Recomendado, para tener los agentes especializados de ECC:
+Opcional, para tener los agentes especializados de ECC (plugin de terceros):
 
 ```
 /plugin marketplace add https://github.com/affaan-m/ECC
@@ -40,10 +44,27 @@ Recomendado, para tener los agentes especializados de ECC:
 ```bash
 git clone https://github.com/adrianvl04/agentopolis.git
 cd agentopolis
-node scripts/install.js          # activa agentopolis + ECC (usa --no-ecc para solo agentopolis)
+node scripts/install.js              # activa agentopolis
+node scripts/install.js --with-ecc   # opcional: además ECC, en una versión fijada (v2.2.3)
 ```
 
 El script activa los plugins en `settings.json` y además los descarga e instala directamente, porque la extensión del IDE no siempre lo hace sola. Después, **cierra y vuelve a abrir el IDE**.
+
+### Codex y Gemini
+
+Desde la carpeta del repositorio clonado:
+
+```bash
+node scripts/install.js --codex    # añade los hooks a ~/.codex/hooks.json (o $CODEX_HOME)
+node scripts/install.js --gemini   # añade los hooks a ~/.gemini/settings.json
+```
+
+Solo añaden los hooks que avisan a la oficina, sin tocar los que ya tengas. Apuntan a `office/hook.js` de esa carpeta: no la borres. En Codex, abre `/hooks` y acéptalos la primera vez. Para quitarlos: `--uninstall-codex` o `--uninstall-gemini`.
+
+- **Codex** tiene subagentes (`spawn_agent`): se ven igual que los de Claude.
+- **Gemini** no avisa de los subagentes como tales: verás a Iris trabajando y, si usa un agente como `codebase_investigator`, ese puesto mientras dure. Sus hooks son síncronos, así que cada herramienta tarda unas décimas más.
+- En Gemini, **Retomar otra** abre la conversación más reciente; para elegir otra, usa `/resume` dentro de Gemini.
+- Las reglas de Iris (repartir trabajo) solo se añaden en Claude Code.
 
 > Si tras reiniciar los agentes no aparecen ("Agent type not found"), ejecuta `node scripts/install.js --repair` y reinicia otra vez. Arregla los plugins que quedaron registrados pero sin archivos.
 >
@@ -62,13 +83,13 @@ Descarga WebView2 SDK y `node-pty` con la versión fijada, compila la ventana co
 ## Uso
 
 1. Abre **Oficina Virtual** desde el escritorio o Inicio, o escribe `/agentopolis:oficina` en el chat. La primera vez te pedirá [crear tu oficina](#tu-oficina).
-2. Elige un proyecto, o añade su carpeta con **+ Proyecto**, y pulsa **Nueva conversación** o **Retomar otra**. Lo que hagas en el IDE también se ve en la escena mientras la aplicación esté abierta.
+2. Elige un proyecto, o añade su carpeta con **+ Proyecto**, elige el CLI en **Abrir con** y pulsa **Nueva conversación** o **Retomar otra**. Lo que hagas en el IDE también se ve en la escena mientras la aplicación esté abierta.
 3. Pide algo con varias partes independientes, por ejemplo *"revisa la seguridad, mejora los tests y documenta la API"*, y mira cómo Iris reparte.
 
 ### Cosas que conviene saber
 
-- Cada proyecto con una conversación abierta es un proceso oculto de Claude Code. Hay un máximo de 2 para no saturar el equipo. Los que llevan 15 minutos en reposo y no estás viendo se guardan solos, y se recuperan con **Seguir donde lo dejé**.
-- Usa el Claude Code de tu extensión del IDE, con tu sesión. La primera vez en cada carpeta, Claude pregunta si confías en ella.
+- Cada proyecto con una conversación abierta es un proceso oculto del CLI. Hay un máximo de 2 para no saturar el equipo. Los que llevan 15 minutos en reposo y no estás viendo se guardan solos, y se recuperan con **Seguir donde lo dejé**.
+- Usa el Claude Code de tu extensión del IDE, o el `codex`/`gemini` de tu PATH, con tu sesión. La primera vez en cada carpeta, el CLI pregunta si confías en ella.
 - No abras la misma conversación en el IDE y en la oficina a la vez.
 - Al cerrar la ventana se cierra todo. Las conversaciones siguen disponibles en **Retomar otra**.
 - Si algo falla, mira `~/.claude/agentopolis/app.log`.
@@ -77,7 +98,7 @@ Descarga WebView2 SDK y `node-pty` con la versión fijada, compila la ventana co
 
 | Qué | Cómo |
 |---|---|
-| Nombres de los agentes | Copia `office/agents.json` a `~/.claude/agentopolis/agents.json` y edítalo. Se recarga en caliente. |
+| Nombres de los agentes | Copia `office/agents.json` a `~/.claude/agentopolis/agents.json` y edítalo. Se recarga en caliente. Para un CLI concreto, antepón su id: `"codex:explorer": "Vera"`. |
 | Carpeta de datos | `AGENTOPOLIS_HOME` (por defecto `~/.claude/agentopolis`). |
 | Quitar las reglas de Iris | `AGENTOPOLIS_NO_IRIS=1`. La oficina sigue funcionando. |
 | Quitar un proyecto | La **×** de su pestaña. No borra nada del disco. |
@@ -124,18 +145,32 @@ Ejemplo mínimo:
 ## Cómo funciona
 
 ```
-Claude Code ──hooks──▶ office/hook.js ──tubería──▶ office/backend.js ◀──stdin/stdout──▶ Agentopolis.exe (WebView2 + Three.js)
-                                                         └──terminal oculta──▶ claude.exe
+Claude Code / Codex / Gemini ──hooks──▶ office/hook.js --provider=… ──tubería──▶ office/backend.js ◀──stdin/stdout──▶ Agentopolis.exe (WebView2 + Three.js)
+                                                                                     └──terminal oculta──▶ claude / codex / gemini
 ```
 
 - Los hooks del plugin (`hooks/hooks.json`) envían a la aplicación los eventos de sesión, peticiones, herramientas y subagentes que empiezan o terminan.
-- Los hooks son **asíncronos** y nunca bloquean a Claude: si la aplicación está cerrada, salen en silencio.
+- Cada CLI tiene un adaptador en `office/providers/` que traduce sus eventos al formato de la oficina.
+- Los hooks nunca bloquean al CLI: si la aplicación está cerrada, salen en silencio.
 - Al empezar cada sesión, un hook añade al contexto las reglas de trabajo de Iris (`office/iris.md`).
+
+## Seguridad y privacidad
+
+- **Nada de tu cuenta**: la oficina no lee credenciales (`~/.claude/.credentials.json`, `~/.codex/auth.json`…). Cada CLI se conecta a su proveedor como siempre, con la cuenta de quien lo usa.
+- **Nada sale del equipo**: no hay servidor ni peticiones de red. La página solo carga archivos locales (CSP `default-src 'none'`).
+- **Lo que se guarda, solo en tu PC** (`~/.claude/agentopolis/`): `state.json` con las salas recientes (primeros 400 caracteres de cada petición, descripciones de las tareas y rutas de los proyectos), `projects.json`, `office.json` y el nombre aleatorio de la tubería. Las salas inactivas se borran a las 12 horas.
+- **Qué cambia el instalador**, siempre con copia `.bak-<fecha>` y escritura atómica:
+  - `~/.claude/settings.json`: `extraKnownMarketplaces` y `enabledPlugins`.
+  - `~/.claude/plugins/`: `known_marketplaces.json`, `installed_plugins.json`, el clon en `marketplaces/` y la copia en `cache/`.
+  - Con `--codex` / `--gemini`: la clave `hooks` de `~/.codex/hooks.json` / `~/.gemini/settings.json`.
+  - `install-app.js`: la aplicación en `~/.claude/agentopolis/app` y los accesos directos del escritorio y de Inicio.
+- **Código de terceros**: ECC solo se instala con `--with-ecc` y en un commit fijado. WebView2 SDK y `node-pty` se descargan con versión y huella fijadas.
 
 ## Desinstalar
 
 - En la terminal: `/plugin uninstall agentopolis@agentopolis`
 - Desde el IDE: `node scripts/install.js --uninstall`
+- Codex / Gemini: `node scripts/install.js --uninstall-codex` / `--uninstall-gemini`
 - La aplicación: borra `~/.claude/agentopolis/app` y los accesos directos «Oficina Virtual».
 
 Tests: `node --test`

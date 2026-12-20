@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-// Agentopolis: puente entre los hooks de Claude Code y la aplicación.
+// Agentopolis: puente entre los hooks de Claude Code, Codex o Gemini y la aplicación.
 // Lee el JSON del hook por stdin, lo reduce y lo envía por una tubería local.
 // Nunca bloquea ni falla: si la aplicación está cerrada, sale en silencio con código 0.
 'use strict';
 
+const fs = require('fs');
 const net = require('net');
 const { pipePath } = require('./paths');
+const providers = require('./providers');
 
 const SEND_TIMEOUT_MS = 500;
 
@@ -35,49 +37,28 @@ function send(line) {
   });
 }
 
-function slim(ev) {
-  const input = ev.tool_input || {};
-  const out = {
-    hook_event_name: ev.hook_event_name,
-    session_id: ev.session_id,
-    cwd: ev.cwd,
-    tool_name: ev.tool_name,
-    tool_use_id: ev.tool_use_id,
-    agent_id: ev.agent_id,
-    agent_type: ev.agent_type,
-    source: ev.source,
-    term: process.env.AGENTOPOLIS_TERM
-  };
-  if (ev.tool_name === 'Agent' || ev.tool_name === 'Task') {
-    out.tool_input = {
-      subagent_type: input.subagent_type,
-      description: input.description,
-      prompt: typeof input.prompt === 'string' ? input.prompt.slice(0, 400) : undefined,
-      run_in_background: input.run_in_background
-    };
-  }
-  // un proceso en segundo plano impide cerrar esa terminal por ahorro
-  if (input.run_in_background && !out.tool_input) out.tool_input = { run_in_background: true };
-  if ((ev.tool_name === 'Agent' || ev.tool_name === 'Task') && ev.hook_event_name === 'PostToolUse') {
-    const txt = JSON.stringify(ev.tool_response || '').slice(0, 4000);
-    out.async_launched = /async agent launched|working in the background|run_in_background/i.test(txt);
-    const m = txt.match(/agentId[\\"':\s]+([a-z0-9]{8,})/i);
-    if (m) out.launched_agent_id = m[1];
-  }
-  if (ev.hook_event_name === 'Stop' && Array.isArray(ev.background_tasks)) out.background = ev.background_tasks.length > 0;
-  if (ev.hook_event_name === 'UserPromptSubmit' && typeof ev.prompt === 'string') out.prompt = ev.prompt.slice(0, 400);
-  return out;
+// el CLI que llama: --provider=codex | gemini (sin argumento, Claude Code)
+function providerFrom(argv) {
+  const arg = argv.find(a => a.startsWith('--provider='));
+  return providers.get(arg ? arg.slice('--provider='.length) : providers.DEFAULT);
 }
+
+/** Reduce el evento de un hook de Claude Code (el formato de la oficina). */
+const slim = ev => providers.get('claude').normalize(ev);
 
 async function main() {
   setTimeout(done, 4000).unref(); // red de seguridad
+  const provider = providerFrom(process.argv.slice(2));
+  // Gemini lee la salida como JSON: se escribe antes de nada para no retrasarlo
+  if (provider && provider.stdout) { try { fs.writeSync(1, provider.stdout); } catch { /* sin salida */ } }
   try {
     const raw = await readStdin();
     let ev; try { ev = JSON.parse(raw); } catch { return done(); }
-    await send(JSON.stringify(slim(ev)));
-  } catch { /* nunca molestar a Claude */ }
+    const out = provider && ev && typeof ev === 'object' ? provider.normalize(ev) : null;
+    if (out) await send(JSON.stringify({ ...out, provider: provider.id }));
+  } catch { /* nunca molestar al CLI */ }
   done();
 }
 
 if (require.main === module) main();
-module.exports = { slim };
+module.exports = { slim, providerFrom };

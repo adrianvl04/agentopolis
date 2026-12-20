@@ -1,56 +1,92 @@
 #!/usr/bin/env node
-// Agentopolis: instalador para quien usa Claude Code desde el IDE (VS Code, Antigravity, Cursor…),
-// donde el comando /plugin no está disponible.
+// Agentopolis: instalador.
 //
-//   node scripts/install.js            → activa agentopolis + ECC en ~/.claude/settings.json
-//   node scripts/install.js --no-ecc   → solo agentopolis
-//   node scripts/install.js --repair   → repara plugins marcados como instalados pero sin archivos
-//   node scripts/install.js --uninstall→ quita agentopolis de settings.json
+// Claude Code (también desde el IDE: VS Code, Antigravity, Cursor…, donde /plugin no está disponible):
+//   node scripts/install.js              → activa agentopolis en ~/.claude/settings.json
+//   node scripts/install.js --with-ecc   → además ECC (plugin de terceros, en una versión fijada)
+//   node scripts/install.js --repair     → repara plugins marcados como instalados pero sin archivos
+//   node scripts/install.js --uninstall  → quita agentopolis de settings.json
 //
-// Antes de tocar settings.json guarda una copia: settings.json.bak-<fecha>.
+// Otros CLI (solo añaden los hooks que avisan a la oficina; no instalan nada más):
+//   node scripts/install.js --codex           → ~/.codex/hooks.json (o $CODEX_HOME/hooks.json)
+//   node scripts/install.js --gemini          → ~/.gemini/settings.json
+//   node scripts/install.js --uninstall-codex | --uninstall-gemini
+//
+// Antes de cambiar un archivo guarda una copia (<archivo>.bak-<fecha>) y lo escribe de forma atómica.
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 
+const ROOT = path.resolve(__dirname, '..');
 const CLAUDE = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 const SETTINGS = path.join(CLAUDE, 'settings.json');
 const PLUGINS = path.join(CLAUDE, 'plugins');
-const args = new Set(process.argv.slice(2));
 
 const MARKETPLACES = {
   agentopolis: { source: { source: 'github', repo: 'adrianvl04/agentopolis' } },
   ecc: { source: { source: 'github', repo: 'affaan-m/ECC' } }
 };
+// código de terceros: se instala exactamente esta versión revisada (ECC v2.2.3), no lo último que haya en GitHub
+const PINNED = { ecc: 'c05b2d6614f62f6db0047669aa4eefb223d478f9' };
 
+// ---------- archivos ----------
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (err) {
     if (err.code === 'ENOENT') return fallback;
-    throw new Error(`No se puede leer ${file}: ${err.message}`);
+    throw new Error(`No se puede leer ${file} (no se ha cambiado nada): ${err.message}`);
   }
 }
 
-function writeSettings(settings) {
-  fs.mkdirSync(CLAUDE, { recursive: true });
-  if (fs.existsSync(SETTINGS)) {
+const KEEP_BACKUPS = 3; // las copias llevan lo mismo que el original (a veces claves): no se acumulan
+
+// borra las copias .bak-<fecha> más antiguas de ese archivo
+function pruneBackups(file) {
+  const dir = path.dirname(file), prefix = `${path.basename(file)}.bak-`;
+  const old = fs.readdirSync(dir).filter(n => n.startsWith(prefix)).sort().slice(0, -KEEP_BACKUPS);
+  for (const n of old) fs.rmSync(path.join(dir, n), { force: true });
+}
+
+/**
+ * Copia de seguridad del archivo anterior y escritura atómica: o queda el nuevo entero, o el de antes.
+ * El nuevo conserva los permisos del original.
+ */
+function writeJsonSafe(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  let mode = 0o600;
+  if (fs.existsSync(file)) {
+    mode = fs.statSync(file).mode & 0o777;
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    fs.copyFileSync(SETTINGS, `${SETTINGS}.bak-${stamp}`);
+    fs.copyFileSync(file, `${file}.bak-${stamp}`);
+    pruneBackups(file);
   }
-  fs.writeFileSync(SETTINGS, JSON.stringify(settings, null, 2) + '\n');
+  const tmp = `${file}.tmp-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
-function install() {
+// ---------- Claude Code ----------
+/** Plugins que se activan: ECC solo si se pide expresamente. */
+const pluginsFor = args => (args.has('--with-ecc') ? ['agentopolis', 'ecc'] : ['agentopolis']);
+
+function install(args) {
   const settings = readJson(SETTINGS, {});
-  const wanted = args.has('--no-ecc') ? ['agentopolis'] : ['agentopolis', 'ecc'];
+  const wanted = pluginsFor(args);
   const extra = { ...(settings.extraKnownMarketplaces || {}) };
   const enabled = { ...(settings.enabledPlugins || {}) };
   for (const name of wanted) {
     extra[name] = extra[name] || MARKETPLACES[name];
     enabled[`${name}@${name}`] = true;
   }
-  writeSettings({ ...settings, extraKnownMarketplaces: extra, enabledPlugins: enabled });
+  writeJsonSafe(SETTINGS, { ...settings, extraKnownMarketplaces: extra, enabledPlugins: enabled });
   console.log(`Activado en ${SETTINGS}: ${wanted.map(n => `${n}@${n}`).join(', ')}`);
   // La extensión del IDE no siempre descarga los plugins declarados en settings.json:
   // los instalamos directamente (clon del marketplace + copia en caché + registro).
@@ -60,43 +96,60 @@ function install() {
   console.log('Cierra y vuelve a abrir Claude Code (o el IDE) para cargarlos.');
 }
 
+// clona el marketplace; si tiene versión fijada, trae y usa solo ese commit
+function fetchMarketplace(name, market) {
+  const url = `https://github.com/${MARKETPLACES[name].source.repo}.git`;
+  const pin = PINNED[name];
+  if (!fs.existsSync(path.join(market, '.git'))) {
+    fs.mkdirSync(path.dirname(market), { recursive: true });
+    if (pin) {
+      execFileSync('git', ['init', '-q', market], { stdio: 'inherit' });
+      execFileSync('git', ['-C', market, 'remote', 'add', 'origin', url], { stdio: 'inherit' });
+    } else {
+      execFileSync('git', ['clone', '--depth', '1', '-q', url, market], { stdio: 'inherit' });
+    }
+  }
+  if (!pin) return execFileSync('git', ['-C', market, 'rev-parse', 'HEAD']).toString().trim();
+  execFileSync('git', ['-C', market, 'fetch', '-q', '--depth', '1', 'origin', pin], { stdio: 'inherit' });
+  execFileSync('git', ['-C', market, 'checkout', '-q', '--detach', pin], { stdio: 'inherit' });
+  return pin;
+}
+
 function directInstall(name) {
   const id = `${name}@${name}`;
   const knownFile = path.join(PLUGINS, 'known_marketplaces.json');
   const installedFile = path.join(PLUGINS, 'installed_plugins.json');
   const known = readJson(knownFile, {});
   const installed = readJson(installedFile, { version: 2, plugins: {} });
-  installed.plugins = installed.plugins || {};
-  const current = (installed.plugins[id] || [])[0];
-  if (current && fs.existsSync(path.join(current.installPath, '.claude-plugin'))) {
+  const plugins = installed.plugins || {};
+  const current = (plugins[id] || [])[0];
+  if (current && fs.existsSync(path.join(current.installPath, '.claude-plugin')) && (!PINNED[name] || current.gitCommitSha === PINNED[name])) {
     console.log(`${id} ya estaba instalado.`);
     return;
   }
 
-  const repo = MARKETPLACES[name].source.repo;
   const market = path.join(PLUGINS, 'marketplaces', name);
-  if (!fs.existsSync(path.join(market, '.git'))) {
-    fs.mkdirSync(path.dirname(market), { recursive: true });
-    execFileSync('git', ['clone', '--depth', '1', '-q', `https://github.com/${repo}.git`, market], { stdio: 'inherit' });
-  }
-  const sha = execFileSync('git', ['-C', market, 'rev-parse', 'HEAD']).toString().trim();
+  const sha = fetchMarketplace(name, market);
   const manifest = readJson(path.join(market, '.claude-plugin', 'plugin.json'), {});
   const version = manifest.version || sha.slice(0, 12);
   const dst = path.join(PLUGINS, 'cache', name, name, version);
   fs.mkdirSync(dst, { recursive: true });
-  const tar = execFileSync('git', ['-C', market, 'archive', 'HEAD'], { maxBuffer: 1 << 30 });
+  const tar = execFileSync('git', ['-C', market, 'archive', sha], { maxBuffer: 1 << 30 });
   execFileSync('tar', ['-x'], { cwd: dst, input: tar, maxBuffer: 1 << 30 }); // cwd: evita rutas Windows en argumentos
 
   const now = new Date().toISOString();
-  known[name] = { source: MARKETPLACES[name].source, installLocation: market, lastUpdated: now };
-  installed.plugins[id] = [{
-    scope: 'user', installPath: dst, version, installedAt: now, lastUpdated: now, gitCommitSha: sha,
-    entryDeclarations: { strict: false, relativeSource: './' }
-  }];
-  fs.mkdirSync(PLUGINS, { recursive: true });
-  fs.writeFileSync(knownFile, JSON.stringify(known, null, 2));
-  fs.writeFileSync(installedFile, JSON.stringify(installed, null, 2));
-  console.log(`Instalado ${id} (${version}) en ${dst}`);
+  writeJsonSafe(knownFile, { ...known, [name]: { source: MARKETPLACES[name].source, installLocation: market, lastUpdated: now } });
+  writeJsonSafe(installedFile, {
+    ...installed,
+    plugins: {
+      ...plugins,
+      [id]: [{
+        scope: 'user', installPath: dst, version, installedAt: now, lastUpdated: now, gitCommitSha: sha,
+        entryDeclarations: { strict: false, relativeSource: './' }
+      }]
+    }
+  });
+  console.log(`Instalado ${id} (${version}, ${sha.slice(0, 12)}) en ${dst}`);
 }
 
 function uninstall() {
@@ -105,7 +158,7 @@ function uninstall() {
   const enabled = { ...(settings.enabledPlugins || {}) };
   delete extra.agentopolis;
   delete enabled['agentopolis@agentopolis'];
-  writeSettings({ ...settings, extraKnownMarketplaces: extra, enabledPlugins: enabled });
+  writeJsonSafe(SETTINGS, { ...settings, extraKnownMarketplaces: extra, enabledPlugins: enabled });
   console.log('Agentopolis desactivado. Reinicia Claude Code.');
 }
 
@@ -135,11 +188,90 @@ function repair() {
   console.log(fixed ? 'Reinicia Claude Code.' : 'No había nada que reparar.');
 }
 
-try {
+// ---------- Codex y Gemini ----------
+const HOOK = path.join(ROOT, 'office', 'hook.js').replace(/\\/g, '/');
+// la ruta va entre comillas en una orden que interpreta cmd o sh: nada que pueda romperla o expandirse
+const UNSAFE_PATH = /["%$`!]/;
+const hookCommand = provider => `node "${HOOK}" --provider=${provider}`;
+// nuestros hooks se reconocen por la orden exacta, también los de una instalación en otra carpeta
+const isOurs = h => !!h && typeof h.command === 'string' && /^node "[^"]*\/office\/hook\.js" --provider=(claude|codex|gemini)$/.test(h.command);
+
+/** Hooks de Codex: los mismos eventos que Claude Code. Timeout en segundos. */
+function codexHooks(command) {
+  // sin async: no todas las versiones de Codex lo admiten, y hook.js termina en menos de medio segundo
+  const handler = { type: 'command', command, timeout: 10 };
+  const events = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'SubagentStart', 'SubagentStop', 'Stop', 'SessionEnd'];
+  return {
+    ...Object.fromEntries(events.map(e => [e, [{ hooks: [handler] }]])),
+    PostToolUse: [{ matcher: 'Agent|spawn_agent', hooks: [handler] }]
+  };
+}
+
+/** Hooks de Gemini CLI. Timeout en milisegundos; Gemini espera a cada hook, así que corto. */
+function geminiHooks(command) {
+  const handler = { name: 'agentopolis', type: 'command', command, timeout: 3000 };
+  const events = ['SessionStart', 'BeforeAgent', 'BeforeTool', 'AfterAgent', 'SessionEnd'];
+  return {
+    ...Object.fromEntries(events.map(e => [e, [{ hooks: [handler] }]])),
+    AfterTool: [{ matcher: 'delegate_to_agent|codebase_investigator', hooks: [handler] }]
+  };
+}
+
+// quita nuestros hooks de una lista de grupos { matcher, hooks: [...] } sin tocar los ajenos
+const withoutOurs = groups => groups
+  .map(g => (g && Array.isArray(g.hooks) ? { ...g, hooks: g.hooks.filter(h => !isOurs(h)) } : g))
+  .filter(g => !g || !Array.isArray(g.hooks) || g.hooks.length > 0);
+
+/** Devuelve una copia de hooks con los nuestros puestos (ours) o quitados (ours = null). */
+function mergeHooks(existing, ours) {
+  const base = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {};
+  const out = {};
+  for (const [event, groups] of Object.entries(base)) {
+    if (!Array.isArray(groups)) { out[event] = groups; continue; } // otros ajustes del CLI
+    const kept = withoutOurs(groups);
+    if (kept.length) out[event] = kept;
+  }
+  for (const [event, groups] of Object.entries(ours || {})) out[event] = [...(out[event] || []), ...groups];
+  return out;
+}
+
+const CLIS = {
+  codex: {
+    file: () => path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'hooks.json'),
+    hooks: codexHooks,
+    after: 'Abre Codex y acepta los hooks nuevos con /hooks (Codex pide revisarlos antes de usarlos).'
+  },
+  gemini: {
+    file: () => path.join(os.homedir(), '.gemini', 'settings.json'),
+    hooks: geminiHooks,
+    after: 'Reinicia Gemini CLI. Puedes verlos con /hooks panel.'
+  }
+};
+
+function setCliHooks(name, add) {
+  if (add && UNSAFE_PATH.test(HOOK)) throw new Error(`Mueve el repositorio a una carpeta sin ${'" % $ ` !'} en la ruta: ${HOOK}`);
+  const cli = CLIS[name];
+  const file = cli.file();
+  const config = readJson(file, {});
+  const hooks = mergeHooks(config.hooks, add ? cli.hooks(hookCommand(name)) : null);
+  writeJsonSafe(file, { ...config, hooks });
+  console.log(add ? `Hooks de ${name} añadidos en ${file}. ${cli.after}` : `Hooks de ${name} quitados de ${file}.`);
+  if (add) console.log(`Apuntan a ${HOOK}: no borres esta carpeta (o vuelve a ejecutar el instalador desde la nueva).`);
+}
+
+function main(argv) {
+  const args = new Set(argv);
+  const clis = Object.keys(CLIS).filter(n => args.has(`--${n}`) || args.has(`--uninstall-${n}`));
+  if (clis.length) { for (const n of clis) setCliHooks(n, args.has(`--${n}`)); return; }
   if (args.has('--repair')) repair();
   else if (args.has('--uninstall')) uninstall();
-  else install();
-} catch (err) {
-  console.error(`Error: ${err.message}`);
-  process.exit(1);
+  else install(args);
 }
+
+if (require.main === module) {
+  try { main(process.argv.slice(2)); } catch (err) {
+    console.error(`Error: ${err.message}`);
+    process.exit(1);
+  }
+}
+module.exports = { pluginsFor, mergeHooks, codexHooks, geminiHooks, isOurs, hookCommand, writeJsonSafe, PINNED };

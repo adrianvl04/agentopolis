@@ -1,10 +1,11 @@
-// Agentopolis: terminales ocultas donde corre Claude Code, una por proyecto.
+// Agentopolis: terminales ocultas donde corre Claude Code, Codex o Gemini, una por proyecto.
 'use strict';
 
 const fs = require('fs');
-const path = require('path');
 const { randomUUID } = require('crypto');
 const { isTaskNotification } = require('./state');
+const providers = require('./providers');
+const { findClaude } = require('./providers/claude');
 
 const MAX_ACTIVE = 2;
 const IDLE_MS = 15 * 60 * 1000;
@@ -14,40 +15,12 @@ const REPLAY_CHARS = 200 * 1024; // lo que se vuelve a pintar si la ventana se r
 const DEFAULT_COLS = 100;
 const DEFAULT_ROWS = 28;
 const BUSY = new Set(['pensando', 'trabajando', 'repartiendo', 'revisando']);
-const UUID = /^[0-9a-f-]{36}$/i;
-const IDE_DIRS = ['.antigravity-ide', '.antigravity', '.vscode', '.cursor'];
-const BIN = process.platform === 'win32' ? 'claude.exe' : 'claude';
-
-const versionOf = file => (file.match(/claude-code-(\d+)\.(\d+)\.(\d+)/) || [0, 0, 0, 0]).slice(1).map(Number);
-function newestFirst(a, b) {
-  const x = versionOf(a), y = versionOf(b);
-  return y[0] - x[0] || y[1] - x[1] || y[2] - x[2];
-}
-
-function extensionBinaries(home, ide) {
-  const root = path.join(home, ide, 'extensions');
-  let dirs = [];
-  try { dirs = fs.readdirSync(root); } catch { /* ese IDE no está instalado */ }
-  return dirs.filter(d => d.startsWith('anthropic.claude-code-')).map(d => path.join(root, d, 'resources', 'native-binary', BIN));
-}
-
-// el claude.exe más reciente de las extensiones del IDE; si no hay, el del PATH
-function findClaude(home, env = process.env) {
-  const found = IDE_DIRS.flatMap(ide => extensionBinaries(home, ide)).filter(f => fs.existsSync(f)).sort(newestFirst);
-  if (found[0]) return found[0];
-  const dirs = [path.join(home, '.local', 'bin'), ...String(env.PATH || env.Path || '').split(path.delimiter)];
-  return dirs.filter(Boolean).map(d => path.join(d, BIN)).find(f => fs.existsSync(f)) || null;
-}
-
 // sin las variables de otra sesión de Claude: si la app se abre desde una, se creería hija suya
 const INHERITED = /^(CLAUDECODE$|CLAUDE_CODE_(?!GIT_BASH_PATH|USE_)|CLAUDE_AGENT_|CLAUDE_PID$|CLAUDE_EFFORT$|AI_AGENT$)/i;
-function cleanEnv(env, id) {
+// extra: variables propias del CLI (p. ej. DISABLE_AUTOUPDATER para Claude Code)
+function cleanEnv(env, id, extra = {}) {
   const own = Object.entries(env).filter(([k]) => !INHERITED.test(k));
-  return {
-    ...Object.fromEntries(own), TERM: 'xterm-256color', COLORTERM: 'truecolor', AGENTOPOLIS_TERM: id,
-    // la versión la pone la extensión del IDE; si no, Claude se instala otra copia de 300 MB por su cuenta
-    DISABLE_AUTOUPDATER: '1'
-  };
+  return { ...Object.fromEntries(own), TERM: 'xterm-256color', COLORTERM: 'truecolor', AGENTOPOLIS_TERM: id, ...extra };
 }
 
 // ¿queda texto escrito sin enviar? Se ignoran las secuencias de control que manda la propia terminal.
@@ -71,16 +44,10 @@ const isIdle = (term, room) => !!term.sessionId && !!room && !isBusy(term, room)
 
 const size = (n, fallback) => (Number.isInteger(n) && n > 1 && n < 1000 ? n : fallback);
 
-// mode: 'new' | 'pick' (lista de conversaciones) | 'resume' (la que se cerró por ahorro)
-function argsFor(mode, saved) {
-  if (mode === 'pick') return ['--resume'];
-  if (mode === 'resume' && saved && UUID.test(saved)) return ['--resume', saved];
-  return [];
-}
-
-function createTerminals({ spawn, claudePath, env, emit, getRoom, onChange }) {
+// binaryFor(id): ruta del ejecutable de ese CLI, o null si no está instalado
+function createTerminals({ spawn, binaryFor, env, emit, getRoom, onChange }) {
   const terms = new Map(); // clave de proyecto -> terminal
-  const resumable = new Map(); // clave -> última sesión cerrada, para seguir con ella
+  const resumable = new Map(); // clave -> { provider, sessionId } de la última cerrada, para seguir con ella
   let visible = null;
 
   function flush(t) {
@@ -109,7 +76,7 @@ function createTerminals({ spawn, claudePath, env, emit, getRoom, onChange }) {
     const t = terms.get(key);
     if (!t) return;
     const saved = keep && t.used && !!t.sessionId; // una conversación vacía no se puede reanudar
-    if (saved) resumable.set(key, t.sessionId);
+    if (saved) resumable.set(key, { provider: t.provider, sessionId: t.sessionId });
     forget(t, saved);
     try { t.pty.kill(); } catch { /* ya había terminado */ }
   }
@@ -129,26 +96,30 @@ function createTerminals({ spawn, claudePath, env, emit, getRoom, onChange }) {
     return !!idle;
   }
 
-  function open({ key, cwd, mode = 'new', cols, rows }) {
+  // mode: 'new' | 'pick' (lista de conversaciones) | 'resume' (la que se cerró por ahorro, con su CLI)
+  function open({ key, cwd, mode = 'new', provider: wanted, cols, rows }) {
     const already = terms.get(key);
-    if (already) { emit({ type: 'term:opened', key, id: already.id, data: already.replay }); return; }
+    if (already) { emit({ type: 'term:opened', key, id: already.id, provider: already.provider, data: already.replay }); return; }
     const fail = text => emit({ type: 'term:error', key, text });
-    const exe = claudePath();
-    if (!exe) { fail('No encuentro Claude Code. Instala la extensión en el IDE y vuelve a intentarlo.'); return; }
+    const saved = mode === 'resume' ? resumable.get(key) : null;
+    const p = providers.get(saved ? saved.provider : wanted) || providers.get(providers.DEFAULT);
+    const exe = binaryFor(p.id);
+    if (!exe) { fail(p.missing); return; }
     if (!fs.existsSync(cwd)) { fail(`La carpeta ya no existe: ${cwd}`); return; }
     if (!makeRoom(key, mode)) return;
 
     const id = randomUUID();
     let pty;
     try {
-      pty = spawn(exe, argsFor(mode, resumable.get(key)), {
-        name: 'xterm-256color', cwd, env: cleanEnv(env, id), cols: size(cols, DEFAULT_COLS), rows: size(rows, DEFAULT_ROWS)
+      const cmd = providers.launch(exe, p.argsFor(mode, saved && saved.sessionId), env);
+      pty = spawn(cmd.file, cmd.args, {
+        name: 'xterm-256color', cwd, env: cleanEnv(env, id, p.env), cols: size(cols, DEFAULT_COLS), rows: size(rows, DEFAULT_ROWS)
       });
-    } catch (err) { fail(`No se pudo abrir Claude Code: ${err.message}`); return; }
+    } catch (err) { fail(`No se pudo abrir ${p.label}: ${err.message}`); return; }
     resumable.delete(key);
-    const t = { id, key, pty, sessionId: null, used: mode !== 'new', draft: false, background: false, submittedAt: 0, lastActive: Date.now(), pending: '', replay: '', timer: null };
+    const t = { id, key, pty, provider: p.id, sessionId: null, used: mode !== 'new', draft: false, background: false, submittedAt: 0, lastActive: Date.now(), pending: '', replay: '', timer: null };
     terms.set(key, t);
-    emit({ type: 'term:opened', key, id });
+    emit({ type: 'term:opened', key, id, provider: p.id });
     pty.onData(d => onData(t, d));
     pty.onExit(() => { if (terms.get(key) === t) forget(t, false); });
     onChange();
@@ -196,8 +167,11 @@ function createTerminals({ spawn, claudePath, env, emit, getRoom, onChange }) {
     busyKeys: () => [...terms.values()].filter(busy).map(t => t.key),
     forgetProject: key => { close(key); resumable.delete(key); },
     show: key => { visible = key; },
-    status: key => ({ open: terms.has(key), resumable: resumable.has(key) }),
-    replay: () => [...terms.values()].map(t => ({ key: t.key, id: t.id, data: t.replay })),
+    status: key => {
+      const t = terms.get(key), saved = resumable.get(key);
+      return { open: !!t, resumable: !!saved, provider: t ? t.provider : saved ? saved.provider : null };
+    },
+    replay: () => [...terms.values()].map(t => ({ key: t.key, id: t.id, provider: t.provider, data: t.replay })),
     closeAll: () => { for (const key of [...terms.keys()]) close(key); }
   };
 }

@@ -98,7 +98,7 @@ test('elige el claude.exe de versión más alta, comparando números', t => {
 });
 
 test('el entorno no arrastra la sesión de Claude desde la que se abrió', () => {
-  const e = cleanEnv({ CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'x', CLAUDE_CODE_GIT_BASH_PATH: 'b', PATH: 'p' }, 'id1');
+  const e = cleanEnv({ CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'x', CLAUDE_CODE_GIT_BASH_PATH: 'b', PATH: 'p' }, 'id1', require('../office/providers').get('claude').env);
   assert.deepEqual([e.CLAUDECODE, e.CLAUDE_CODE_SESSION_ID, e.CLAUDE_CODE_GIT_BASH_PATH, e.PATH, e.AGENTOPOLIS_TERM],
     [undefined, undefined, 'b', 'p', 'id1']);
   assert.equal(e.DISABLE_AUTOUPDATER, '1'); // que no se descargue otra copia
@@ -131,7 +131,7 @@ function fakeTerminals() {
     spawned.push(p);
     return p;
   };
-  const t = createTerminals({ spawn, claudePath: () => 'claude', env: {}, emit: m => sent.push(m), getRoom: id => rooms[id], onChange() {} });
+  const t = createTerminals({ spawn, binaryFor: () => 'claude', env: {}, emit: m => sent.push(m), getRoom: id => rooms[id], onChange() {} });
   const open = (key, mode) => t.open({ key, cwd: os.tmpdir(), mode });
   const link = (i, session_id, status, hooks = ['SessionStart', 'UserPromptSubmit']) => {
     rooms[session_id] = { iris: { status }, agents: {} };
@@ -157,10 +157,23 @@ test('la terminal en reposo se guarda y se reanuda después', () => {
   f.link(0, SID, 'esperando'); f.link(1, 's2', 'trabajando');
   f.open('c');
   assert.equal(f.spawned[0].killed, true);
-  assert.deepEqual(f.t.status('a'), { open: false, resumable: true });
+  assert.deepEqual(f.t.status('a'), { open: false, resumable: true, provider: 'claude' });
   f.t.close('b');
   f.open('a', 'resume');
   assert.deepEqual(f.spawned[f.spawned.length - 1].args, ['--resume', SID]);
+});
+
+test('una conversación de Codex se reanuda con Codex aunque se pida otro CLI', () => {
+  const f = fakeTerminals();
+  f.t.open({ key: 'a', cwd: os.tmpdir(), mode: 'new', provider: 'codex' });
+  assert.equal(f.sent[f.sent.length - 1].provider, 'codex');
+  f.link(0, SID, 'esperando');
+  f.t.close('a', { keep: true });
+  assert.deepEqual(f.t.status('a'), { open: false, resumable: true, provider: 'codex' });
+  f.t.open({ key: 'a', cwd: os.tmpdir(), mode: 'resume', provider: 'claude' });
+  assert.deepEqual(f.spawned[1].args, ['resume', SID]);
+  f.t.open({ key: 'b', cwd: os.tmpdir(), mode: 'new', provider: 'nada' }); // desconocido: Claude Code
+  assert.equal(f.t.status('b').provider, 'claude');
 });
 
 test('una conversación vacía no se ofrece para reanudar', () => {
@@ -168,7 +181,7 @@ test('una conversación vacía no se ofrece para reanudar', () => {
   f.open('a');
   f.link(0, SID, 'esperando', ['SessionStart']);
   f.t.close('a', { keep: true });
-  assert.deepEqual(f.t.status('a'), { open: false, resumable: false });
+  assert.deepEqual(f.t.status('a'), { open: false, resumable: false, provider: null });
 });
 
 test('escribir sin enviar cuenta como trabajo que se perdería', () => {
@@ -192,7 +205,7 @@ test('el cierre por ahorro respeta el proyecto visible y el plazo', () => {
   assert.equal(f.t.status('a').open, true);
   f.t.show('b');
   f.t.closeIdle(later);
-  assert.deepEqual(f.t.status('a'), { open: false, resumable: true });
+  assert.deepEqual(f.t.status('a'), { open: false, resumable: true, provider: 'claude' });
 });
 
 test('recién pulsado Intro cuenta como ocupada hasta que llega el aviso de Claude', t => {

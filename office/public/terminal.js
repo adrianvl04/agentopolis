@@ -1,23 +1,29 @@
-// Panel inferior con Claude Code: una terminal por proyecto; solo se ve la del proyecto elegido.
+// Panel inferior con Claude Code, Codex o Gemini: una terminal por proyecto; solo se ve la del proyecto elegido.
 import { Terminal } from './vendor/xterm.js';
 import { FitAddon } from './vendor/xterm-addon-fit.js';
 import { on, send, openLink, quitApp } from './bridge.js';
+import { PROVIDERS, DEFAULT_PROVIDER, providerOf } from './providers.js';
 
 const $ = s => document.querySelector(s);
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const PASTE_HINT = 'Ctrl+V pega texto · Alt+V pega una imagen · Mayús+Intro salta de línea';
 const KEYS = { mode: '\x1b[Z', stop: '\x1b' };
-const COMMANDS = { new: '/clear', pick: '/resume', model: '/model' };
-const COMMAND_DELAY_MS = 150; // Claude Code necesita un instante entre el texto y el Intro
+const COMMAND_DELAY_MS = 150; // el CLI necesita un instante entre el texto y el Intro
+const PROVIDER_KEY = 'agentopolis.provider';
 
-const views = new Map(); // clave de proyecto -> { term, fit, el, id }
+const views = new Map(); // clave de proyecto -> { term, fit, el, id, provider }
 let project = null; // proyecto elegido, tal como lo manda la aplicación
 let opening = null; // clave que se está abriendo
 let nameOf = key => key;
 
 const panel = $('#term'), screen = $('#termScreen'), start = $('#termStart'), notice = $('#termNotice');
+const picker = $('#startProvider');
+picker.replaceChildren(...Object.entries(PROVIDERS).map(([id, p]) => new Option(p.label, id)));
+const savedProvider = localStorage.getItem(PROVIDER_KEY);
+picker.value = Object.hasOwn(PROVIDERS, savedProvider) ? savedProvider : DEFAULT_PROVIDER;
+picker.onchange = () => localStorage.setItem(PROVIDER_KEY, picker.value);
 
-function createView(key, id) {
+function createView(key, id, provider) {
   const el = document.createElement('div');
   el.className = 'xterm-host';
   screen.appendChild(el);
@@ -32,7 +38,7 @@ function createView(key, id) {
   term.onData(data => send('term:write', { key, data }));
   term.onResize(({ cols, rows }) => send('term:resize', { key, cols, rows }));
   term.attachCustomKeyEventHandler(e => handleKey(e, key, term));
-  const view = { term, fit, el, id };
+  const view = { term, fit, el, id, provider };
   views.set(key, view);
   return view;
 }
@@ -85,10 +91,11 @@ function render() {
   if (!project) return;
   const view = current();
   for (const [key, v] of views) v.el.hidden = key !== project.key;
-  $('#termTitle').textContent = project.name;
+  $('#termTitle').textContent = view ? `${project.name} · ${providerOf(view.provider).short}` : project.name;
   start.hidden = !!view;
   $('#startResume').hidden = !project.term.resumable;
-  $('#startNew').disabled = $('#startPick').disabled = $('#startResume').disabled = opening === project.key;
+  $('#startResume').textContent = project.term.resumable ? `Seguir donde lo dejé (${providerOf(project.term.provider).short})` : '';
+  $('#startNew').disabled = $('#startPick').disabled = $('#startResume').disabled = picker.disabled = opening === project.key;
   for (const b of panel.querySelectorAll('[data-act]')) b.disabled = !view;
   fitCurrent();
 }
@@ -98,7 +105,7 @@ function open(mode) {
   say('');
   const cols = Math.max(40, Math.floor((screen.clientWidth - 16) / 7.2));
   const rows = Math.max(10, Math.floor((screen.clientHeight - 8) / 15));
-  send('term:open', { key: project.key, mode, cols, rows });
+  send('term:open', { key: project.key, mode, provider: picker.value, cols, rows });
   render();
 }
 
@@ -113,7 +120,7 @@ function act(name) {
   if (!view) return;
   if (name === 'close') send('term:close', { key: project.key });
   else if (KEYS[name]) send('term:write', { key: project.key, data: KEYS[name] });
-  else if (COMMANDS[name]) runCommand(COMMANDS[name]);
+  else if (providerOf(view.provider).commands[name]) runCommand(providerOf(view.provider).commands[name]);
   view.term.focus();
 }
 
@@ -138,7 +145,7 @@ function askLimit({ key, mode, running }) {
 on('term:opened', m => {
   if (opening === m.key) opening = null;
   dropView(m.key);
-  const view = createView(m.key, m.id);
+  const view = createView(m.key, m.id, m.provider);
   if (m.data) view.term.write(m.data);
   render();
   if (project && project.key === m.key) view.term.focus();
@@ -148,7 +155,7 @@ on('term:closed', m => {
   const v = views.get(m.key);
   if (!v || v.id !== m.id) return;
   dropView(m.key);
-  if (project && project.key === m.key) say(m.saved ? 'Conversación guardada. Pulsa «Seguir donde lo dejé» para continuar.' : 'Claude Code se ha cerrado.');
+  if (project && project.key === m.key) say(m.saved ? 'Conversación guardada. Pulsa «Seguir donde lo dejé» para continuar.' : `${providerOf(v.provider).label} se ha cerrado.`);
   render();
 });
 on('term:error', m => {

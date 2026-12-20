@@ -1,0 +1,92 @@
+// Agentopolis: piezas comunes a los proveedores (Claude Code, Codex, Gemini).
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const PROMPT_CHARS = 400;
+const RESPONSE_CHARS = 4000;
+const UUID = /^[0-9a-f-]{36}$/i;
+// nombres de la herramienta de subagentes tal como los ve la oficina (los de Claude Code)
+const AGENT_TOOLS = new Set(['Agent', 'Task']);
+const IS_WIN = process.platform === 'win32';
+
+const text = (v, n = PROMPT_CHARS) => (typeof v === 'string' ? v.slice(0, n) : undefined);
+const firstText = (...vals) => vals.find(v => typeof v === 'string' && v.trim());
+
+/**
+ * Reduce un evento ya traducido al formato de Claude Code a lo que necesita la oficina.
+ * @param {object} ev evento con nombres de Claude Code (hook_event_name, tool_name, tool_input…)
+ * @param {{ agentInput: (input: object, toolName: string) => object, asyncAgents?: boolean,
+ *   launchedId?: (responseText: string) => string | undefined }} rules
+ * @returns {object}
+ */
+function slimEvent(ev, rules) {
+  const input = ev.tool_input && typeof ev.tool_input === 'object' ? ev.tool_input : {};
+  const isAgent = AGENT_TOOLS.has(ev.tool_name);
+  const out = {
+    hook_event_name: ev.hook_event_name,
+    session_id: ev.session_id,
+    cwd: ev.cwd,
+    tool_name: ev.tool_name,
+    tool_use_id: ev.tool_use_id,
+    agent_id: ev.agent_id,
+    agent_type: ev.agent_type,
+    source: ev.source,
+    term: process.env.AGENTOPOLIS_TERM
+  };
+  if (isAgent) {
+    const a = rules.agentInput(input, ev.original_tool_name || ev.tool_name);
+    out.tool_input = { subagent_type: a.subagent_type, description: a.description, prompt: text(a.prompt), run_in_background: a.run_in_background };
+  }
+  // un proceso en segundo plano impide cerrar esa terminal por ahorro
+  if (input.run_in_background && !out.tool_input) out.tool_input = { run_in_background: true };
+  if (isAgent && ev.hook_event_name === 'PostToolUse') {
+    const txt = JSON.stringify(ev.tool_response || '').slice(0, RESPONSE_CHARS);
+    out.async_launched = !!rules.asyncAgents || /async agent launched|working in the background|run_in_background/i.test(txt);
+    const id = rules.launchedId && rules.launchedId(txt);
+    if (id) out.launched_agent_id = id;
+  }
+  if (ev.hook_event_name === 'Stop' && Array.isArray(ev.background_tasks)) out.background = ev.background_tasks.length > 0;
+  if (ev.hook_event_name === 'UserPromptSubmit') out.prompt = text(ev.prompt);
+  return out;
+}
+
+// solo carpetas absolutas y locales: una entrada relativa dependería de la carpeta actual,
+// y mirar una ruta de red (\\equipo\...) mandaría las credenciales de Windows a otro equipo
+const usableDir = d => typeof d === 'string' && path.isAbsolute(d) && !/^[\\/]{2}/.test(d);
+
+/** Primer ejecutable con alguno de esos nombres en las carpetas dadas. */
+function findIn(dirs, names) {
+  for (const d of dirs.filter(usableDir)) {
+    for (const n of names) {
+      const f = path.join(d, n);
+      if (fs.existsSync(f)) return f;
+    }
+  }
+  return null;
+}
+const pathDirs = env => String(env.PATH || env.Path || '').split(path.delimiter);
+
+// caracteres que cmd.exe interpreta aunque vayan dentro de una ruta
+const CMD_SPECIAL = /[&|<>^%!()"]/;
+
+/**
+ * Cómo arrancar un binario en la terminal. Los .cmd de npm (codex.cmd, gemini.cmd) no son
+ * ejecutables de verdad: se abren con cmd.exe. Los argumentos son fijos o UUID validados, y una
+ * ruta con caracteres especiales de cmd se rechaza para que no se interprete como otra orden.
+ */
+function launch(file, args, env = process.env) {
+  if (!IS_WIN || !/\.(cmd|bat)$/i.test(file)) return { file, args };
+  if (CMD_SPECIAL.test(file)) throw new Error(`la ruta ${file} tiene caracteres que cmd.exe no admite con seguridad`);
+  return { file: env.ComSpec || 'cmd.exe', args: ['/d', '/c', file, ...args] };
+}
+
+/** Argumentos estándar: nueva, lista de conversaciones o una concreta (solo si es un UUID). */
+const resumeArgs = (pick, withId) => (mode, saved) => {
+  if (mode === 'pick') return pick;
+  if (mode === 'resume' && saved && UUID.test(saved)) return withId(saved);
+  return [];
+};
+
+module.exports = { slimEvent, findIn, pathDirs, launch, resumeArgs, firstText, IS_WIN, AGENT_TOOLS };
