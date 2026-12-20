@@ -1,0 +1,39 @@
+{
+  "_info": "Aspecto de la oficina. Encima se aplica el estilo elegido (styles.json) y después ~/.claude/agentopolis/office.json, que escribe la ventana «Tu oficina» (botón 🎨). Se aplica en caliente.",
+  "style": "clasico",
+  "brand": { "name": "Agentopolis", "tagline": "Oficina de agentes" },
+  "teams": [
+    { "id": "plan", "label": "Planificación", "color": "#7c9cd4", "pod": 0,
+      "types": ["planner", "architect", "code-architect", "Plan", "code-explorer", "Explore", "gan-planner", "spec-miner"] },
+    { "id": "build", "label": "Construcción", "color": "#d4a03a", "pod": 1,
+      "types": ["general-purpose", "claude", "fork", "tdd-guide", "*-build-resolver", "build-error-resolver", "refactor-cleaner", "performance-optimizer", "code-simplifier", "gan-generator"] },
+    { "id": "review", "label": "Revisión", "color": "#c2655a", "pod": 2,
+      "types": ["*-reviewer", "silent-failure-hunter", "comment-analyzer", "type-design-analyzer", "pr-test-analyzer"] },
+    { "id": "quality", "label": "Calidad y docs", "color": "#6aa88a", "pod": 3,
+      "types": ["e2e-runner", "gan-evaluator", "doc-updater", "web-fetch", "claude-code-guide", "docs-lookup", "agent-evaluator", "chief-of-staff"] }
+  ],
+  "people": {
+    "Iris": { "hair": "#1a1a1a", "skin": "#e0ac85", "accessory": "lazo", "role": "Coordinadora" },
+    "Biel": { "shirt": "#5b7bb0", "hair": "#3a2a20", "skin": "#f1c7a5", "accessory": "gafas", "role": "Planificador" },
+    "Ona": { "shirt": "#7c9cd4", "hair": "#a0522d", "skin": "#f5d0b5", "accessory": "corbata", "role": "Arquitecta" },
+    "Nora": { "shirt": "#4f6d9a", "hair": "#111111", "skin": "#c68863", "role": "Planificación" },
+    "Marc": { "shirt": "#6a86b8", "hair": "#5a3a22", "skin": "#e0ac85", "accessory": "gafas", "role": "Explorador" },
+    "Lia": { "shirt": "#8aa5d6", "hair": "#d4a056", "skin": "#f1c7a5", "role": "Exploradora" },
+    "Pol": { "shirt": "#b8862e", "hair": "#2b1d14", "skin": "#e0ac85", "accessory": "auriculares", "role": "Generalista" },
+    "Mia": { "shirt": "#e0b55a", "hair": "#6b4423", "skin": "#f5d0b5", "accessory": "auriculares", "role": "TDD" },
+    "Hugo": { "shirt": "#9c7228", "hair": "#111111", "skin": "#8d5a3b", "accessory": "gorra", "role": "Builds" },
+    "Nil": { "shirt": "#c9a050", "hair": "#a0522d", "skin": "#f1c7a5", "role": "Limpieza" },
+    "Pau": { "shirt": "#a8822f", "hair": "#3a2a20", "skin": "#c68863", "accessory": "gorra", "role": "Rendimiento" },
+    "Iris·2": { "shirt": "#e8c06a", "hair": "#1a1a1a", "skin": "#e0ac85", "accessory": "lazo", "role": "Copia de Iris" },
+    "Vera": { "shirt": "#c2655a", "hair": "#2b1d14", "skin": "#f1c7a5", "accessory": "gafas", "role": "Revisión" },
+    "Max": { "shirt": "#8f3b34", "hair": "#111111", "skin": "#c68863", "accessory": "gorra", "role": "Seguridad" },
+    "Leo": { "shirt": "#b5544a", "hair": "#5a3a22", "skin": "#e0ac85", "accessory": "auriculares", "role": "TypeScript" },
+    "Abril": { "shirt": "#d07a6e", "hair": "#d4a056", "skin": "#f5d0b5", "accessory": "lazo", "role": "Python" },
+    "Sira": { "shirt": "#a44a40", "hair": "#6b4423", "skin": "#8d5a3b", "accessory": "gafas", "role": "Bases de datos" },
+    "Gala": { "shirt": "#6aa88a", "hair": "#a0522d", "skin": "#f1c7a5", "accessory": "auriculares", "role": "E2E" },
+    "Alba": { "shirt": "#4f8a6e", "hair": "#d4a056", "skin": "#f5d0b5", "accessory": "gafas", "role": "Documentación" },
+    "Jan": { "shirt": "#7fbf9f", "hair": "#2b1d14", "skin": "#e0ac85", "role": "Web" },
+    "Teo": { "shirt": "#5c9a7c", "hair": "#111111", "skin": "#c68863", "accessory": "corbata", "role": "Guía de Claude" },
+    "Noa": { "shirt": "#3f7a5e", "hair": "#3a2a20", "skin": "#f1c7a5", "accessory": "corbata", "role": "Jefa de gabinete" }
+  }
+}

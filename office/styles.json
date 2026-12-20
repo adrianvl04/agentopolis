@@ -1,0 +1,201 @@
+{
+  "clasico": {
+    "label": "Clásico",
+    "theme": {
+      "background": ["#1f3a2a", "#0f1d15", "#080f0b"],
+      "floor": "#ead9bf",
+      "plinth": "#7a5a44",
+      "wall": "#f3f1ec",
+      "window": "#a9d3ee",
+      "windowGlow": "#7ab8de",
+      "wood": "#b98a62",
+      "woodDark": "#6b4a35",
+      "metal": "#4a4a4a",
+      "chair": "#2f3640",
+      "glass": "#cfe8f0",
+      "keyboard": "#d9d9d9",
+      "accent": "#4ade80",
+      "lanes": ["#f87171", "#fbbf24", "#4ade80", "#60a5fa"],
+      "hemiLight": ["#ffffff", "#9a8a70", 1.6],
+      "sunLight": ["#ffffff", 2.2],
+      "font": "\"Segoe UI\", system-ui, sans-serif",
+      "displayFont": "\"Segoe UI\", system-ui, sans-serif",
+      "panel": {
+        "glass": "rgba(22, 46, 32, .9)",
+        "glass2": "rgba(44, 84, 58, .55)",
+        "line": "rgba(160, 230, 180, .22)",
+        "text": "#f1f7f2",
+        "muted": "#b9d4c0",
+        "accent": "#4ade80",
+        "accentSoft": "rgba(74, 222, 128, .22)",
+        "label": "rgba(12, 24, 17, .78)",
+        "labelBoss": "rgba(22, 101, 52, .9)"
+      }
+    },
+    "people": {
+      "Iris": {
+        "shirt": "#16a34a"
+      }
+    }
+  },
+  "ambar": {
+    "label": "Ámbar nocturno",
+    "theme": {
+      "background": ["#1a1a22", "#0f0f14", "#08080b"],
+      "floor": "#2b2b33",
+      "plinth": "#16161c",
+      "wall": "#1c1c24",
+      "window": "#3a3320",
+      "windowGlow": "#d4a03a",
+      "wood": "#5b4630",
+      "woodDark": "#3d2f21",
+      "metal": "#2a2a33",
+      "chair": "#101015",
+      "glass": "#c9b27a",
+      "keyboard": "#3a3a44",
+      "accent": "#d4a03a",
+      "lanes": ["#d4a03a", "#886220"],
+      "hemiLight": ["#fff4e0", "#2a2418", 1.15],
+      "sunLight": ["#ffe9c4", 1.7],
+      "font": "\"Inter\", \"Segoe UI\", system-ui, sans-serif",
+      "displayFont": "\"Playfair Display\", Georgia, serif",
+      "fontsUrl": "/fonts/fonts.css",
+      "panel": {
+        "glass": "rgba(22, 22, 28, .92)",
+        "glass2": "rgba(42, 42, 51, .6)",
+        "line": "rgba(212, 160, 58, .22)",
+        "text": "#ffffff",
+        "muted": "#a1a1aa",
+        "accent": "#d4a03a",
+        "accentSoft": "rgba(212, 160, 58, .2)",
+        "label": "rgba(11, 11, 15, .85)",
+        "labelBoss": "rgba(136, 98, 32, .95)"
+      }
+    },
+    "people": {
+      "Iris": {
+        "shirt": "#d4a03a"
+      }
+    }
+  },
+  "oceano": {
+    "label": "Océano",
+    "theme": {
+      "background": ["#12324a", "#0a1c2c", "#050e17"],
+      "floor": "#c9d8de",
+      "plinth": "#14293a",
+      "wall": "#e4edf0",
+      "window": "#7cc4e8",
+      "windowGlow": "#38a3d8",
+      "wood": "#8fa9b5",
+      "woodDark": "#3f5a68",
+      "metal": "#37495a",
+      "chair": "#17293a",
+      "glass": "#a8e0ee",
+      "keyboard": "#dfe8ec",
+      "accent": "#38bdf8",
+      "lanes": ["#38bdf8", "#2dd4bf"],
+      "hemiLight": ["#eef9ff", "#4a6a7c", 1.5],
+      "sunLight": ["#f2fbff", 2],
+      "font": "\"Inter\", \"Segoe UI\", system-ui, sans-serif",
+      "displayFont": "\"Inter\", \"Segoe UI\", system-ui, sans-serif",
+      "fontsUrl": "/fonts/fonts.css",
+      "panel": {
+        "glass": "rgba(11, 33, 50, .92)",
+        "glass2": "rgba(30, 70, 98, .55)",
+        "line": "rgba(125, 211, 252, .22)",
+        "text": "#f0f9ff",
+        "muted": "#a9c8da",
+        "accent": "#38bdf8",
+        "accentSoft": "rgba(56, 189, 248, .2)",
+        "label": "rgba(6, 22, 35, .85)",
+        "labelBoss": "rgba(3, 95, 145, .95)"
+      }
+    },
+    "people": {
+      "Iris": {
+        "shirt": "#0ea5e9"
+      }
+    }
+  },
+  "nordico": {
+    "label": "Nórdico claro",
+    "theme": {
+      "background": ["#93a5b4", "#6a7d8e", "#445566"],
+      "floor": "#efe6d8",
+      "plinth": "#c8b79f",
+      "wall": "#fbfaf7",
+      "window": "#cfe6f2",
+      "windowGlow": "#b5d6e6",
+      "wood": "#dcc09a",
+      "woodDark": "#b3936b",
+      "metal": "#b9bfc4",
+      "chair": "#59656f",
+      "glass": "#e3f1f5",
+      "keyboard": "#f4f4f2",
+      "accent": "#f2b880",
+      "lanes": ["#f2b880", "#9dbfae"],
+      "hemiLight": ["#ffffff", "#b8ab95", 1.35],
+      "sunLight": ["#fffaf0", 1.7],
+      "font": "\"Inter\", \"Segoe UI\", system-ui, sans-serif",
+      "displayFont": "\"Inter\", \"Segoe UI\", system-ui, sans-serif",
+      "fontsUrl": "/fonts/fonts.css",
+      "panel": {
+        "glass": "rgba(45, 58, 70, .94)",
+        "glass2": "rgba(84, 101, 116, .55)",
+        "line": "rgba(226, 236, 243, .22)",
+        "text": "#ffffff",
+        "muted": "#d0dbe4",
+        "accent": "#f2b880",
+        "accentSoft": "rgba(242, 184, 128, .2)",
+        "label": "rgba(38, 50, 61, .9)",
+        "labelBoss": "rgba(133, 82, 37, .95)"
+      }
+    },
+    "people": {
+      "Iris": {
+        "shirt": "#f2b880"
+      }
+    }
+  },
+  "terracota": {
+    "label": "Terracota",
+    "theme": {
+      "background": ["#4a2620", "#2a1512", "#150a08"],
+      "floor": "#e3c3a5",
+      "plinth": "#5a2c22",
+      "wall": "#f2dfcf",
+      "window": "#f6cf9b",
+      "windowGlow": "#e8a25c",
+      "wood": "#9c5f3f",
+      "woodDark": "#5f3524",
+      "metal": "#54423b",
+      "chair": "#3a2622",
+      "glass": "#f0d4bd",
+      "keyboard": "#e8d8ca",
+      "accent": "#f0875a",
+      "lanes": ["#f0875a", "#8fa876"],
+      "hemiLight": ["#fff3e6", "#8a6048", 1.5],
+      "sunLight": ["#ffe6cc", 2],
+      "font": "\"Inter\", \"Segoe UI\", system-ui, sans-serif",
+      "displayFont": "\"Playfair Display\", Georgia, serif",
+      "fontsUrl": "/fonts/fonts.css",
+      "panel": {
+        "glass": "rgba(52, 26, 21, .93)",
+        "glass2": "rgba(104, 56, 44, .5)",
+        "line": "rgba(250, 190, 155, .22)",
+        "text": "#fff7f1",
+        "muted": "#dfbfae",
+        "accent": "#f0875a",
+        "accentSoft": "rgba(240, 135, 90, .2)",
+        "label": "rgba(36, 17, 13, .86)",
+        "labelBoss": "rgba(148, 62, 32, .95)"
+      }
+    },
+    "people": {
+      "Iris": {
+        "shirt": "#d9653a"
+      }
+    }
+  }
+}

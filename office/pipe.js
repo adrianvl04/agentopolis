@@ -1,0 +1,57 @@
+// Agentopolis: tubería local por la que los hooks de Claude Code mandan sus eventos.
+// Solo admite eventos visuales: desde aquí no se puede abrir una terminal ni escribir en ella.
+'use strict';
+
+const net = require('net');
+
+const MAX_BYTES = 512 * 1024;
+const IDLE_MS = 5000;
+const EVENTS = new Set(['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure',
+  'SubagentStart', 'SubagentStop', 'Stop', 'SessionEnd']);
+const TEXT_FIELDS = ['cwd', 'tool_name', 'tool_use_id', 'agent_id', 'agent_type', 'prompt', 'term', 'launched_agent_id', 'source'];
+const SAFE_ID = /^[\w-]{1,128}$/;
+// solo carpetas locales: abrir una ruta de red mandaría las credenciales de Windows a otro equipo
+const LOCAL_DIR = process.platform === 'win32' ? /^[a-z]:[\\/]/i : /^\//;
+const RESERVED = new Set(['__proto__', 'constructor', 'prototype']);
+const okId = v => typeof v === 'string' && SAFE_ID.test(v) && !RESERVED.has(v);
+
+// devuelve una copia con solo los campos conocidos, o null si no es un evento válido
+function parseEvent(line) {
+  let raw; try { raw = JSON.parse(line); } catch { return null; }
+  if (!raw || typeof raw !== 'object' || !EVENTS.has(raw.hook_event_name) || !okId(raw.session_id)) return null;
+  if (raw.tool_use_id !== undefined && !okId(raw.tool_use_id)) return null;
+  const ev = { hook_event_name: raw.hook_event_name, session_id: raw.session_id };
+  for (const k of TEXT_FIELDS) if (typeof raw[k] === 'string') ev[k] = raw[k];
+  if (ev.cwd && !LOCAL_DIR.test(ev.cwd)) delete ev.cwd;
+  if (raw.async_launched === true) ev.async_launched = true;
+  if (typeof raw.background === 'boolean') ev.background = raw.background;
+  if (raw.tool_input && typeof raw.tool_input === 'object') {
+    const i = raw.tool_input;
+    ev.tool_input = { run_in_background: i.run_in_background === true };
+    for (const k of ['subagent_type', 'description', 'prompt']) if (typeof i[k] === 'string') ev.tool_input[k] = i[k];
+  }
+  return ev;
+}
+
+function listen(pipe, onEvent, onError) {
+  const server = net.createServer({ allowHalfOpen: true }, socket => {
+    let body = '';
+    socket.setEncoding('utf8');
+    socket.setTimeout(IDLE_MS, () => socket.destroy());
+    socket.on('error', () => socket.destroy());
+    socket.on('data', c => {
+      body += c;
+      if (body.length > MAX_BYTES) socket.destroy();
+    });
+    socket.on('end', () => {
+      socket.end();
+      const ev = parseEvent(body);
+      if (ev) onEvent(ev);
+    });
+  });
+  server.on('error', onError);
+  server.listen(pipe);
+  return server;
+}
+
+module.exports = { parseEvent, listen };

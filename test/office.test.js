@@ -1,0 +1,271 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const net = require('net');
+const path = require('path');
+const { createState } = require('../office/state');
+const { slim } = require('../office/hook');
+const { projectKey, groupProjects } = require('../office/projects');
+const { parseEvent, listen } = require('../office/pipe');
+const { findClaude, cleanEnv, nextDraft, isIdle, createTerminals, IDLE_MS, SUBMIT_GRACE_MS } = require('../office/terminals');
+
+const SID = '11111111-1111-1111-1111-111111111111';
+const newState = (saved = null) => createState({
+  saved, getTeams: () => [{ pod: 1, types: ['*-reviewer'] }], getAgentConfig: () => ({ names: {}, pool: ['Pol', 'Lia'] })
+});
+const ev = (hook_event_name, extra = {}) => ({ hook_event_name, session_id: 's1', cwd: 'C:\\dev\\App', ...extra });
+const agentCall = { tool_name: 'Agent', tool_use_id: 't1', tool_input: { subagent_type: 'code-reviewer', description: 'Revisar' } };
+
+test('una carpeta da una sola clave aunque cambien mayúsculas y barras', () => {
+  assert.equal(projectKey('C:\\Dev\\App\\'), projectKey('c:/dev/app'));
+  assert.notEqual(projectKey('C:\\dev\\app'), projectKey('C:\\dev\\app2'));
+});
+
+test('varias sesiones de la misma carpeta son un solo proyecto', () => {
+  const rooms = {
+    a: { id: 'a', cwd: 'C:\\dev\\App', lastAt: 10, closed: false },
+    b: { id: 'b', cwd: 'c:\\dev\\app', lastAt: 20, closed: true },
+    c: { id: 'c', cwd: 'C:\\dev\\Otro', lastAt: 5, closed: false }
+  };
+  const list = groupProjects(rooms, ['C:\\dev\\app\\', 'D:\\nuevo'], 30);
+  assert.deepEqual(list.map(p => p.name), ['app', 'nuevo', 'Otro']);
+  assert.deepEqual([list[0].rooms, list[0].live, list[0].pinned], [['b', 'a'], ['a'], true]);
+});
+
+test('un subagente se sienta en la isla de su equipo y termina', () => {
+  const s = newState();
+  s.apply(ev('UserPromptSubmit', { prompt: 'hola' }));
+  const room = s.apply(ev('PreToolUse', agentCall));
+  assert.equal(room.agents.t1.desk, 3);
+  assert.equal(room.iris.status, 'repartiendo');
+  s.apply(ev('PostToolUse', agentCall));
+  assert.equal(room.agents.t1.status, 'terminado');
+  assert.equal(s.apply(ev('Stop')).iris.status, 'esperando');
+});
+
+test('el aviso interno de un subagente no cuenta como tarea del usuario', () => {
+  const s = newState();
+  s.apply(ev('UserPromptSubmit', { prompt: 'hola' }));
+  const room = s.apply(ev('UserPromptSubmit', { prompt: '<task-notification> <task-id>x' }));
+  assert.deepEqual([room.turn, room.iris.task, room.iris.status], [1, 'hola', 'revisando']);
+});
+
+test('al volver a abrir la aplicación no quedan agentes trabajando para siempre', () => {
+  const s = newState();
+  s.apply(ev('PreToolUse', agentCall));
+  const again = newState(JSON.parse(JSON.stringify(s.state)));
+  assert.equal(again.state.rooms.s1.agents.t1.status, 'terminado');
+  assert.equal(again.state.rooms.s1.closed, true);
+  assert.equal(again.apply(ev('SessionStart')).iris.status, 'esperando');
+});
+
+test('la tubería rechaza todo lo que no sea un evento visual', () => {
+  assert.equal(parseEvent('no json'), null);
+  assert.equal(parseEvent('{"type":"term:write","key":"x","data":"rm"}'), null);
+  assert.equal(parseEvent(JSON.stringify(ev('term:open'))), null);
+  assert.equal(parseEvent(JSON.stringify(ev('Stop', { session_id: '__proto__' }))), null);
+  assert.equal(parseEvent(JSON.stringify(ev('PreToolUse', { tool_use_id: '__proto__' }))), null);
+  if (process.platform === 'win32') assert.equal(parseEvent(JSON.stringify(ev('Stop', { cwd: '\\\\malo\\x' }))).cwd, undefined);
+  assert.deepEqual(parseEvent(JSON.stringify(ev('Stop', { malo: 1, type: 'term:open' }))), ev('Stop'));
+});
+
+test('un evento enviado por la tubería llega', async () => {
+  const name = `agentopolis-test-${process.pid}`;
+  const pipe = process.platform === 'win32' ? `\\\\.\\pipe\\${name}` : path.join(os.tmpdir(), `${name}.sock`);
+  let server;
+  const got = await new Promise((resolve, reject) => {
+    server = listen(pipe, resolve, reject);
+    server.on('listening', () => { const c = net.connect(pipe, () => c.end(JSON.stringify(ev('Stop')))); });
+  });
+  server.close();
+  assert.deepEqual(got, ev('Stop'));
+});
+
+test('elige el claude.exe de versión más alta, comparando números', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-'));
+  t.after(() => fs.rmSync(home, { recursive: true }));
+  const bin = process.platform === 'win32' ? 'claude.exe' : 'claude';
+  for (const [ide, v] of [['.antigravity', '2.1.99'], ['.vscode', '2.1.346']]) {
+    const dir = path.join(home, ide, 'extensions', `anthropic.claude-code-${v}-win32-x64`, 'resources', 'native-binary');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, bin), '');
+  }
+  assert.match(findClaude(home, {}), /2\.1\.346/);
+  assert.equal(findClaude(path.join(home, 'nada'), {}), null);
+});
+
+test('el entorno no arrastra la sesión de Claude desde la que se abrió', () => {
+  const e = cleanEnv({ CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'x', CLAUDE_CODE_GIT_BASH_PATH: 'b', PATH: 'p' }, 'id1');
+  assert.deepEqual([e.CLAUDECODE, e.CLAUDE_CODE_SESSION_ID, e.CLAUDE_CODE_GIT_BASH_PATH, e.PATH, e.AGENTOPOLIS_TERM],
+    [undefined, undefined, 'b', 'p', 'id1']);
+  assert.equal(e.DISABLE_AUTOUPDATER, '1'); // que no se descargue otra copia
+});
+
+test('detecta texto escrito sin enviar', () => {
+  assert.equal(nextDraft(false, 'h'), true);
+  assert.equal(nextDraft(true, '\r'), false);
+  assert.equal(nextDraft(true, 'fin\r'), false);
+  assert.equal(nextDraft(true, '\x1b\r'), true); // Mayús+Intro
+  assert.equal(nextDraft(false, '\x1b[Z'), false);
+  assert.equal(nextDraft(false, '\x1b[200~pegado\x1b[201~'), true);
+});
+
+test('solo está en reposo si no hay nada en marcha', () => {
+  const term = { draft: false, background: false, sessionId: 's1' };
+  const room = (status, agents = {}) => ({ iris: { status }, agents });
+  assert.equal(isIdle(term, room('esperando')), true);
+  assert.equal(isIdle(term, room('trabajando')), false);
+  assert.equal(isIdle(term, room('esperando', { a: { status: 'trabajando' } })), false);
+  assert.equal(isIdle({ ...term, draft: true }, room('esperando')), false);
+  assert.equal(isIdle({ ...term, background: true }, room('esperando')), false);
+  assert.equal(isIdle(term, undefined), false);
+});
+
+function fakeTerminals() {
+  const sent = [], spawned = [], rooms = {};
+  const spawn = (exe, args, opts) => {
+    const p = { args, opts, killed: false, onData() {}, onExit() {}, write() {}, resize() {}, kill() { p.killed = true; } };
+    spawned.push(p);
+    return p;
+  };
+  const t = createTerminals({ spawn, claudePath: () => 'claude', env: {}, emit: m => sent.push(m), getRoom: id => rooms[id], onChange() {} });
+  const open = (key, mode) => t.open({ key, cwd: os.tmpdir(), mode });
+  const link = (i, session_id, status, hooks = ['SessionStart', 'UserPromptSubmit']) => {
+    rooms[session_id] = { iris: { status }, agents: {} };
+    for (const hook_event_name of hooks) t.onEvent({ hook_event_name, session_id, term: spawned[i].opts.env.AGENTOPOLIS_TERM });
+  };
+  const event = (i, hook_event_name, extra) => t.onEvent({ hook_event_name, session_id: SID, term: spawned[i].opts.env.AGENTOPOLIS_TERM, ...extra });
+  return { t, sent, spawned, open, link, event };
+}
+
+test('con dos terminales ocupadas, la tercera pregunta en vez de cerrar nada', () => {
+  const f = fakeTerminals();
+  f.open('a'); f.open('b');
+  f.link(0, SID, 'trabajando'); f.link(1, 's2', 'trabajando');
+  f.open('c');
+  assert.equal(f.spawned.length, 2);
+  assert.deepEqual(f.sent[f.sent.length - 1], { type: 'term:limit', key: 'c', mode: 'new', running: [{ key: 'a', busy: true }, { key: 'b', busy: true }] });
+  assert.deepEqual(f.t.busyKeys(), ['a', 'b']);
+});
+
+test('la terminal en reposo se guarda y se reanuda después', () => {
+  const f = fakeTerminals();
+  f.open('a'); f.open('b');
+  f.link(0, SID, 'esperando'); f.link(1, 's2', 'trabajando');
+  f.open('c');
+  assert.equal(f.spawned[0].killed, true);
+  assert.deepEqual(f.t.status('a'), { open: false, resumable: true });
+  f.t.close('b');
+  f.open('a', 'resume');
+  assert.deepEqual(f.spawned[f.spawned.length - 1].args, ['--resume', SID]);
+});
+
+test('una conversación vacía no se ofrece para reanudar', () => {
+  const f = fakeTerminals();
+  f.open('a');
+  f.link(0, SID, 'esperando', ['SessionStart']);
+  f.t.close('a', { keep: true });
+  assert.deepEqual(f.t.status('a'), { open: false, resumable: false });
+});
+
+test('escribir sin enviar cuenta como trabajo que se perdería', () => {
+  const f = fakeTerminals();
+  f.open('a');
+  f.link(0, SID, 'esperando');
+  assert.deepEqual(f.t.busyKeys(), []);
+  f.t.write('a', 'hola');
+  assert.deepEqual(f.t.busyKeys(), ['a']);
+});
+
+test('el cierre por ahorro respeta el proyecto visible y el plazo', () => {
+  const f = fakeTerminals();
+  const later = Date.now() + IDLE_MS * 2;
+  f.open('a');
+  f.link(0, SID, 'esperando');
+  f.t.closeIdle(Date.now() + 1000);
+  assert.equal(f.t.status('a').open, true);
+  f.t.show('a');
+  f.t.closeIdle(later);
+  assert.equal(f.t.status('a').open, true);
+  f.t.show('b');
+  f.t.closeIdle(later);
+  assert.deepEqual(f.t.status('a'), { open: false, resumable: true });
+});
+
+test('recién pulsado Intro cuenta como ocupada hasta que llega el aviso de Claude', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1e12 });
+  const f = fakeTerminals();
+  f.open('a'); f.open('b');
+  f.link(0, SID, 'esperando', ['SessionStart']); f.link(1, 's2', 'trabajando');
+  f.t.write('a', 'hola'); f.t.write('a', '\r');
+  f.open('c');
+  assert.equal(f.spawned[0].killed, false);
+  f.event(0, 'UserPromptSubmit', { prompt: 'hola' });
+  assert.deepEqual(f.t.busyKeys(), ['b']); // a partir de aquí manda el estado de la sala
+  f.t.write('a', '\r'); // un comando como /model no avisa: caduca solo
+  t.mock.timers.tick(SUBMIT_GRACE_MS + 1);
+  assert.deepEqual(f.t.busyKeys(), ['b']);
+});
+
+test('un aviso que llega tarde no borra lo que se está escribiendo', () => {
+  for (const prompt of ['hola', '<task-notification> <task-id>x']) {
+    const f = fakeTerminals();
+    f.open('a');
+    f.link(0, SID, 'esperando');
+    f.t.write('a', 'otra cosa');
+    f.event(0, 'UserPromptSubmit', { prompt });
+    assert.deepEqual(f.t.busyKeys(), ['a']);
+  }
+});
+
+test('el proceso en segundo plano protege la terminal hasta que termina, también tras /clear', () => {
+  const f = fakeTerminals();
+  f.open('a');
+  f.link(0, SID, 'esperando');
+  f.event(0, 'PreToolUse', { tool_name: 'Bash', tool_input: { run_in_background: true } });
+  f.event(0, 'Stop', { background: true });
+  f.link(0, 's2', 'esperando', ['SessionStart']);
+  assert.deepEqual(f.t.busyKeys(), ['a']);
+  f.event(0, 'Stop', { session_id: 's2', background: false });
+  assert.deepEqual(f.t.busyKeys(), []);
+});
+
+test('una conversación elegida con /resume se puede reanudar; la vacía tras /clear, no', () => {
+  for (const [source, resumable] of [['resume', true], ['clear', false]]) {
+    const f = fakeTerminals();
+    f.open('a');
+    f.link(0, 's0', 'esperando', ['SessionStart', 'UserPromptSubmit']);
+    f.link(0, SID, 'esperando', []);
+    f.event(0, 'SessionStart', { source });
+    f.t.close('a', { keep: true });
+    assert.equal(f.t.status('a').resumable, resumable);
+  }
+});
+
+test('abrir una terminal que ya está abierta la vuelve a mostrar', () => {
+  const f = fakeTerminals();
+  f.open('a'); f.open('a');
+  assert.equal(f.spawned.length, 1);
+  assert.deepEqual(f.sent.map(m => m.type), ['term:opened', 'term:opened']);
+  assert.equal(f.sent[0].id, f.sent[1].id);
+});
+
+test('la tubería conserva el origen de la sesión y si queda algo en segundo plano', () => {
+  assert.equal(parseEvent(JSON.stringify(ev('SessionStart', { source: 'resume' }))).source, 'resume');
+  assert.equal(parseEvent(JSON.stringify(ev('Stop', { background: false }))).background, false);
+  assert.equal(parseEvent(JSON.stringify(ev('Stop', { background: 'x' }))).background, undefined);
+});
+
+test('el hook resume la lista de procesos en segundo plano', () => {
+  assert.equal(slim(ev('Stop', { background_tasks: [{ id: 'b1', type: 'shell' }] })).background, true);
+  assert.equal(slim(ev('Stop', { background_tasks: [] })).background, false);
+  assert.equal(slim(ev('Stop')).background, undefined); // versiones antiguas no la mandan
+  assert.equal(slim(ev('SessionStart', { source: 'clear' })).source, 'clear');
+});
+
+test('un proyecto en la raíz de una unidad tiene nombre', { skip: process.platform !== 'win32' }, () => {
+  assert.equal(newState().apply(ev('SessionStart', { cwd: 'C:\\' })).project, 'C:\\');
+});

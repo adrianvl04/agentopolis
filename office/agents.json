@@ -1,0 +1,40 @@
+{
+  "_info": "Nombre humano para cada subagent_type. Los tipos que no aparezcan aquí reciben un nombre de 'pool'. Puedes editarlo en caliente.",
+  "names": {
+    "general-purpose": "Pol",
+    "Explore": "Lia",
+    "Plan": "Nora",
+    "web-fetch": "Jan",
+    "claude-code-guide": "Teo",
+    "code-reviewer": "Vera",
+    "security-reviewer": "Max",
+    "architect": "Ona",
+    "planner": "Biel",
+    "tdd-guide": "Mia",
+    "build-error-resolver": "Hugo",
+    "e2e-runner": "Gala",
+    "refactor-cleaner": "Nil",
+    "doc-updater": "Alba",
+    "fork": "Iris·2",
+    "typescript-reviewer": "Leo",
+    "python-reviewer": "Abril",
+    "code-explorer": "Marc",
+    "database-reviewer": "Sira",
+    "performance-optimizer": "Pau",
+    "chief-of-staff": "Noa"
+  },
+  "pool": [
+    "Joel",
+    "Lara",
+    "Iker",
+    "Emma",
+    "Dani",
+    "Carla",
+    "Rita",
+    "Unai",
+    "Ainhoa",
+    "Bruno",
+    "Celia",
+    "Ivan"
+  ]
+}

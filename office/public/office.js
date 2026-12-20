@@ -1,0 +1,610 @@
+// Oficina Virtual: escena isométrica 3D + paneles en directo.
+import * as THREE from './vendor/three.module.min.js';
+import { brandSign, teamZones, addAccessory, inkFor } from './decor.js';
+import { connected, loadConfig, on, pickFolder, send } from './bridge.js';
+import { showProject } from './terminal.js';
+import { freeRect, frustum, isFolded } from './viewport.js';
+import { openSetup } from './setup.js';
+
+// ---------------------------------------------------------------- utilidades
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const hash = s => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) | 0; return Math.abs(h); };
+
+// ---------------------------------------------------------------- configuración (office.json)
+const CFG = await loadConfig();
+const isObj = v => !!v && typeof v === 'object' && !Array.isArray(v);
+// reserva por si falta algún valor = estilo «Clásico» de styles.json
+const DEFAULT_THEME = {
+  background: ['#1f3a2a', '#0f1d15', '#080f0b'], floor: '#ead9bf', plinth: '#7a5a44', wall: '#f3f1ec',
+  window: '#a9d3ee', windowGlow: '#7ab8de', wood: '#b98a62', woodDark: '#6b4a35', metal: '#4a4a4a', chair: '#2f3640',
+  glass: '#cfe8f0', keyboard: '#d9d9d9', accent: '#4ade80', lanes: ['#f87171', '#fbbf24', '#4ade80', '#60a5fa'],
+  hemiLight: ['#ffffff', '#9a8a70', 1.6], sunLight: ['#ffffff', 2.2]
+};
+// solo se acepta un valor del usuario si tiene la misma forma que el de por defecto
+const TEXT_KEYS = new Set(['font', 'displayFont', 'fontsUrl']);
+function validTheme(user) {
+  const out = { ...DEFAULT_THEME };
+  for (const [k, v] of Object.entries(user && typeof user === 'object' ? user : {})) {
+    const d = DEFAULT_THEME[k];
+    const ok = k === 'panel' ? isObj(v)
+      : TEXT_KEYS.has(k) ? typeof v === 'string'
+      : Array.isArray(d) ? Array.isArray(v) && v.length >= (k === 'lanes' ? 1 : d.length)
+      : d !== undefined && typeof v === typeof d;
+    if (ok) out[k] = v;
+  }
+  return out;
+}
+const T = validTheme(CFG.theme);
+const PEOPLE = isObj(CFG.people) ? CFG.people : {};
+const BRAND = isObj(CFG.brand) ? CFG.brand : {};
+const TEAMS = Array.isArray(CFG.teams) ? CFG.teams.filter(isObj) : [];
+try { applyPageTheme(); } catch (err) { console.error('Tema de la página no aplicado:', err); }
+
+function applyPageTheme() {
+  const root = document.documentElement.style, p = T.panel || {};
+  const vars = { glass: p.glass, 'glass-2': p.glass2, line: p.line, text: p.text, muted: p.muted, accent: p.accent, 'accent-soft': p.accentSoft, label: p.label, 'label-boss': p.labelBoss, font: T.font, 'display-font': T.displayFont };
+  for (const [k, v] of Object.entries(vars)) if (v) root.setProperty(`--${k}`, v);
+  const [b0, b1, b2] = T.background;
+  root.setProperty('--bg', `radial-gradient(ellipse at 50% 30%, ${b0} 0%, ${b1} 55%, ${b2} 100%)`);
+  // solo fuentes servidas por la propia oficina (100 % local): rutas que empiezan por "/"
+  if (T.fontsUrl && /^\/(?!\/)/.test(T.fontsUrl)) {
+    const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = T.fontsUrl; document.head.appendChild(l);
+  }
+  if (BRAND.name) {
+    document.title = `${BRAND.name} · Oficina`;
+    $('#brandName').textContent = BRAND.name;
+  }
+  if (typeof BRAND.tagline === 'string') $('#brandTagline').textContent = BRAND.tagline;
+  if (typeof BRAND.logo === 'string' && BRAND.logo) {
+    const img = $('#brandLogo'), def = $('#defaultLogo');
+    img.onerror = () => { img.hidden = true; def.hidden = false; }; // logo roto: vuelve el de por defecto
+    img.onload = () => { $('#favicon').href = BRAND.logo; };
+    img.alt = BRAND.name || ''; img.src = BRAND.logo; img.hidden = false; def.hidden = true;
+  }
+}
+
+const SHIRTS = ['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#14b8a6', '#f97316', '#6366f1', '#84cc16', '#06b6d4', '#e11d48'];
+const HAIRS = ['#2b1d14', '#5a3a22', '#111111', '#a0522d', '#d4a056', '#6b4423', '#3a2a20'];
+const SKINS = ['#f1c7a5', '#e0ac85', '#c68863', '#8d5a3b', '#f5d0b5'];
+const colorFor = name => (PEOPLE[name] && PEOPLE[name].shirt) || SHIRTS[hash(name) % SHIRTS.length];
+const roleOf = name => (PEOPLE[name] && PEOPLE[name].role) || '';
+const STATUS = {
+  repartiendo: { c: '#4ade80', t: 'repartiendo' },
+  pensando: { c: '#67e8f9', t: 'pensando' },
+  trabajando: { c: '#4ade80', t: 'trabajando' },
+  revisando: { c: '#fbbf24', t: 'revisando' },
+  esperando: { c: '#94a3b8', t: 'esperando' },
+  terminado: { c: '#60a5fa', t: 'terminado' },
+  fallido: { c: '#f87171', t: 'con error' },
+  fuera: { c: '#64748b', t: 'fuera' }
+};
+const st = s => STATUS[s] || { c: '#94a3b8', t: s || '—' };
+const ago = t => { const s = Math.max(0, Math.round((Date.now() - t) / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h`; };
+const hhmm = t => new Date(t).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+// ---------------------------------------------------------------- escena
+const canvas = $('#scene');
+// Rendimiento: resolución limitada, sombras simples que solo se recalculan cuando algo se mueve,
+// y bucle con fps variables (ver tick). La captura 📷 renderiza y lee en el mismo frame.
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'low-power' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.25));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.shadowMap.autoUpdate = false;
+let shadowsDirty = true;
+const markShadows = () => { shadowsDirty = true; };
+const scene = new THREE.Scene();
+
+// la cámara sobrevive a la recarga por cambio de office.json
+const CAM_KEY = 'agentopolis.camera';
+let viewSize = 30, theta = Math.PI / 4, phi = 0.62;
+try {
+  const c = JSON.parse(sessionStorage.getItem(CAM_KEY) || 'null');
+  sessionStorage.removeItem(CAM_KEY); // solo para la recarga por config, no para un F5 manual
+  if (c && [c.viewSize, c.theta, c.phi].every(Number.isFinite)) ({ viewSize, theta, phi } = c);
+} catch { /* sin sessionStorage: cámara por defecto */ }
+const saveCamera = () => { try { sessionStorage.setItem(CAM_KEY, JSON.stringify({ viewSize, theta, phi })); } catch { /* ignorado */ } };
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 300);
+function placeCamera() {
+  const r = 60;
+  camera.position.set(r * Math.cos(phi) * Math.sin(theta), r * Math.sin(phi), r * Math.cos(phi) * Math.cos(theta));
+  camera.lookAt(0, 0, 0);
+}
+// la escena se centra en el hueco que dejan la cabecera, los paneles y la terminal
+const boxOf = el => (el && el.getClientRects().length ? el.getBoundingClientRect() : null); // null si está oculto
+let lastSize = '';
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  if (!w || !h) return; // ventana minimizada: no hay hueco que encuadrar
+  if (lastSize !== `${w}x${h}`) { lastSize = `${w}x${h}`; renderer.setSize(w, h, false); }
+  const rect = freeRect({ w, h, header: boxOf($('header')), left: boxOf($('#left')), right: boxOf($('#right')), term: boxOf($('#term')) });
+  Object.assign(camera, frustum({ w, h, rect, viewSize }));
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', () => { resize(); wake(); });
+// plegar paneles o cambiar el alto de la terminal también cambia el hueco libre
+let relayoutFrame = 0;
+const relayout = new ResizeObserver(() => {
+  cancelAnimationFrame(relayoutFrame);
+  relayoutFrame = requestAnimationFrame(() => { resize(); wake(); });
+});
+for (const s of ['#left', '#right', '#term']) relayout.observe($(s));
+placeCamera(); resize();
+
+// controles: arrastrar gira, rueda acerca
+let drag = null;
+canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, t: theta, p: phi }; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointermove', e => {
+  if (!drag) return;
+  theta = drag.t - (e.clientX - drag.x) * 0.006;
+  phi = Math.min(1.35, Math.max(0.25, drag.p + (e.clientY - drag.y) * 0.004));
+  placeCamera(); wake();
+});
+canvas.addEventListener('pointerup', () => { drag = null; });
+canvas.addEventListener('wheel', e => { viewSize = Math.min(60, Math.max(12, viewSize * (e.deltaY > 0 ? 1.1 : 0.9))); resize(); wake(); }, { passive: true });
+
+// luces
+scene.add(new THREE.HemisphereLight(T.hemiLight[0], T.hemiLight[1], T.hemiLight[2]));
+const sun = new THREE.DirectionalLight(T.sunLight[0], T.sunLight[1]);
+sun.position.set(14, 26, 10);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -22, right: 22, top: 22, bottom: -22, near: 1, far: 80 });
+sun.shadow.bias = -0.0005;
+scene.add(sun);
+
+const mat = (c, o = {}) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.8, ...o });
+function box(w, h, d, m, x = 0, y = 0, z = 0, parent = scene) {
+  const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
+  b.position.set(x, y, z); b.castShadow = true; b.receiveShadow = true;
+  parent.add(b); return b;
+}
+
+// planta
+const W = 28, D = 22;
+box(W + 0.8, 0.5, D + 0.8, mat(T.plinth), 0, -0.3, 0);          // zócalo
+const floor = box(W, 0.1, D, mat(T.floor), 0, 0, 0);            // suelo
+floor.castShadow = false;
+// muros traseros con ventanas (la central deja sitio al cartel de la marca)
+const wallM = mat(T.wall), winM = mat(T.window, { emissive: T.windowGlow, emissiveIntensity: 0.25 });
+box(0.35, 3.2, D, wallM, -W / 2, 1.6, 0);
+box(W, 3.2, 0.35, wallM, 0, 1.6, -D / 2);
+for (let i = -2; i <= 2; i++) {
+  box(0.05, 1.1, 2.2, winM, -W / 2 + 0.2, 2.0, i * 4.2);
+  if (i !== 0 || !BRAND.name) box(2.6, 1.1, 0.05, winM, i * 5.2, 2.0, -D / 2 + 0.2);
+}
+const decorReady = () => { markShadows(); wake(); };
+brandSign(scene, BRAND, T, { x: 0, y: 1.95, z: -D / 2 + 0.2, w: 5.6, h: 1.4 }).then(decorReady).catch(err => console.error('Cartel de marca no dibujado:', err));
+// líneas de color en el suelo (como "carriles" de la oficina): dos a cada lado del centro
+const laneCols = T.lanes.length >= 4 ? T.lanes.slice(0, 4) : [...T.lanes, ...T.lanes].slice(0, 4);
+laneCols.forEach((c, i) => box(W - 2, 0.02, 0.06, mat(c, { emissive: c, emissiveIntensity: 0.3 }), 0, 0.06, -1.6 + i * 0.12 + (i > 1 ? 3 : 0)).castShadow = false);
+
+// plantas
+function plant(x, z) {
+  box(0.5, 0.5, 0.5, mat('#c2703d'), x, 0.3, z);
+  const leaves = new THREE.Mesh(new THREE.IcosahedronGeometry(0.55, 0), mat('#3f9d58', { flatShading: true }));
+  leaves.position.set(x, 0.95, z); leaves.castShadow = true; scene.add(leaves);
+}
+[[-13, -10], [13, -10], [-13, 10], [13, 10], [-13, 0]].forEach(([x, z]) => plant(x, z));
+// sofá y fotocopiadora
+box(2.6, 0.5, 0.9, mat('#8a9bb0'), -9.5, 0.35, 10.2); box(2.6, 0.7, 0.25, mat('#7a8ba0'), -9.5, 0.7, 10.6);
+box(1, 1.1, 0.8, mat('#5f6b78'), 10.5, 0.6, 10.2);
+
+// mesa de reuniones central
+const tableM = mat(T.wood), chairM = mat(T.chair), legM = mat(T.woodDark);
+box(6.4, 0.18, 2.8, tableM, 0, 1.0, 0);
+box(0.4, 0.9, 0.4, legM, -2.4, 0.5, 0); box(0.4, 0.9, 0.4, legM, 2.4, 0.5, 0);
+for (let i = -2; i <= 2; i++) {
+  if (i === 0) continue;
+  for (const s of [-1, 1]) { box(0.6, 0.1, 0.6, chairM, i * 1.3, 0.6, s * 2.0); box(0.6, 0.7, 0.1, chairM, i * 1.3, 0.95, s * 2.3); }
+}
+// holograma
+const holo = new THREE.Group(); holo.position.set(0, 1.1, 0); scene.add(holo);
+const holoMat = new THREE.MeshStandardMaterial({ color: '#67e8f9', emissive: '#22d3ee', emissiveIntensity: 1.2, transparent: true, opacity: 0.35, depthWrite: false });
+const holoCone = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.9, 1.6, 24, 1, true), holoMat);
+holoCone.position.y = 0.8; holo.add(holoCone);
+const holoCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.35), new THREE.MeshStandardMaterial({ color: '#a5f3fc', emissive: '#22d3ee', emissiveIntensity: 1.5 }));
+holoCore.position.y = 0.95; holo.add(holoCore);
+const holoLight = new THREE.PointLight('#22d3ee', 6, 8); holoLight.position.y = 1; holo.add(holoLight);
+
+// puestos (12): 4 islas de 3 mesas
+const DESKS = [];
+// índice de puesto siempre válido (también si llega uno negativo o raro de un estado antiguo)
+const deskIndex = n => { const L = DESKS.length, i = Number.isInteger(n) ? n : 0; return ((i % L) + L) % L; };
+const pods = [[-8.5, -6.2], [8.5, -6.2], [-8.5, 6.2], [8.5, 6.2]];
+const glassM = new THREE.MeshStandardMaterial({ color: T.glass, transparent: true, opacity: 0.28, roughness: 0.1, depthWrite: false });
+const deskM = mat(T.wood), metalM = mat(T.metal), keyM = mat(T.keyboard), monitorM = mat('#1f2328');
+teamZones(scene, TEAMS, pods, T).then(decorReady).catch(err => console.error('Zonas de equipo no dibujadas:', err));
+for (const [px, pz] of pods) {
+  // mamparas de cristal
+  const g1 = box(8.2, 1.5, 0.06, glassM, px, 0.8, pz + 1.15); g1.castShadow = false;
+  const g2 = box(0.06, 1.5, 3.6, glassM, px + (px < 0 ? 4.1 : -4.1), 0.8, pz - 0.6); g2.castShadow = false;
+  for (const dx of [-2.6, 0, 2.6]) {
+    const x = px + dx, z = pz;
+    box(2.2, 0.1, 1.1, deskM, x, 0.95, z + 0.35);                             // tablero
+    box(0.1, 0.9, 1.0, metalM, x - 1.0, 0.45, z + 0.35);
+    box(0.1, 0.9, 1.0, metalM, x + 1.0, 0.45, z + 0.35);
+    box(0.9, 0.55, 0.06, monitorM, x, 1.38, z + 0.7);                         // monitor
+    box(0.12, 0.25, 0.12, monitorM, x, 1.1, z + 0.7);
+    const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.45), new THREE.MeshStandardMaterial({ color: '#0b1220', emissive: '#0b1220', emissiveIntensity: 1 }));
+    screen.position.set(x, 1.38, z + 0.66); screen.rotation.y = Math.PI; scene.add(screen);
+    box(0.5, 0.03, 0.18, keyM, x, 1.02, z + 0.15);                            // teclado
+    box(0.65, 0.1, 0.65, chairM, x, 0.55, z - 0.55);                          // silla
+    box(0.65, 0.75, 0.1, chairM, x, 0.95, z - 0.9);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.75, 32), new THREE.MeshBasicMaterial({ color: '#64748b', transparent: true, opacity: 0 }));
+    ring.rotation.x = -Math.PI / 2; ring.position.set(x, 0.07, z - 0.55); scene.add(ring);
+    DESKS.push({ seat: new THREE.Vector3(x, 0, z - 0.55), screen, ring, target: new THREE.Vector3(x, 1.4, z + 0.5) });
+  }
+}
+
+// ---------------------------------------------------------------- personas
+function makePerson(name, { boss = false } = {}) {
+  const h = hash(name), look = PEOPLE[name] || {};
+  const shirt = look.shirt || (boss ? '#16a34a' : colorFor(name));
+  const g = new THREE.Group();
+  const skin = mat(look.skin || SKINS[h % SKINS.length]), hair = mat(look.hair || HAIRS[(h >> 3) % HAIRS.length]);
+  const legs = new THREE.Group(); legs.position.y = 0.56; g.add(legs);
+  box(0.18, 0.55, 0.2, mat('#2d3748'), -0.12, -0.28, 0, legs); box(0.18, 0.55, 0.2, mat('#2d3748'), 0.12, -0.28, 0, legs);
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.26, 0.4, 4, 10), mat(shirt)); torso.position.y = 0.88; torso.castShadow = true; g.add(torso);
+  const armL = box(0.12, 0.48, 0.14, mat(shirt), -0.36, 0.85, 0, g), armR = box(0.12, 0.48, 0.14, mat(shirt), 0.36, 0.85, 0, g);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 12), skin); head.position.y = 1.38; head.castShadow = true; g.add(head);
+  const hairM = new THREE.Mesh(new THREE.SphereGeometry(0.255, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), hair); hairM.position.y = 1.4; hairM.rotation.x = -0.25; g.add(hairM);
+  if (boss) { // coleta + insignia
+    box(0.14, 0.35, 0.14, hair, 0, 1.25, -0.22, g);
+    const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.12), new THREE.MeshStandardMaterial({ color: '#facc15', emissive: '#facc15', emissiveIntensity: 0.6 }));
+    star.position.y = 1.9; g.add(star); g.userData.star = star;
+  }
+  addAccessory(g, look.accessory, { accent: T.accent, shirt });
+  Object.assign(g.userData, { legs, armL, armR, head, torso });
+  g.scale.setScalar(1.15);
+  scene.add(g);
+  return g;
+}
+
+function sit(p, seated) {
+  const u = p.userData;
+  u.legs.rotation.x = seated ? -1.45 : 0;
+  p.userData.seated = seated;
+}
+
+// paquetes de datos holograma → puesto
+const packetGeo = new THREE.SphereGeometry(0.09, 8, 6);
+function makeLink(desk, color) {
+  const a = new THREE.Vector3(0, 2.2, 0), b = desk.target.clone(), mid = a.clone().lerp(b, 0.5); mid.y += 3.2;
+  const curve = new THREE.QuadraticBezierCurve3(a, mid, b);
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(curve.getPoints(40)),
+    new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.45 }));
+  scene.add(line);
+  const packets = [0, 0.33, 0.66].map(o => { const m = new THREE.Mesh(packetGeo, new THREE.MeshBasicMaterial({ color })); m.userData.o = o; scene.add(m); return m; });
+  return { curve, line, packets };
+}
+function dropLink(l) { if (!l) return; scene.remove(l.line); l.line.geometry.dispose(); l.packets.forEach(p => scene.remove(p)); }
+
+// Iris
+const IRIS_POS = new THREE.Vector3(-3.9, 0, 0);
+const iris = makePerson('Iris', { boss: true });
+iris.position.copy(IRIS_POS); iris.rotation.y = Math.PI / 2;
+const irisRing = new THREE.Mesh(new THREE.RingGeometry(0.6, 0.82, 32), new THREE.MeshBasicMaterial({ color: T.accent, transparent: true, opacity: 0.8 }));
+irisRing.rotation.x = -Math.PI / 2; irisRing.position.set(IRIS_POS.x, 0.07, IRIS_POS.z); scene.add(irisRing);
+
+// ---------------------------------------------------------------- etiquetas HTML
+const labelsEl = $('#labels');
+function makeLabel(boss) { const d = document.createElement('div'); d.className = 'lbl' + (boss ? ' boss' : ''); labelsEl.appendChild(d); return d; }
+const irisLabel = makeLabel(true);
+const tmpV = new THREE.Vector3();
+function placeLabel(el, obj, y = 2.3) {
+  tmpV.set(obj.position.x, obj.position.y + y, obj.position.z).project(camera);
+  const x = Math.round((tmpV.x + 1) / 2 * innerWidth), py = Math.round((1 - tmpV.y) / 2 * innerHeight);
+  if (el._x === x && el._y === py) return;
+  el._x = x; el._y = py;
+  el.style.transform = `translate3d(${x}px, ${py}px, 0) translate(-50%, -100%)`;
+}
+
+// ---------------------------------------------------------------- estado
+const rooms = {};
+let projects = []; // [{ key, name, cwd, rooms, live, term }], lo calcula la aplicación
+let selected = localStorage.getItem('oficina.project') || null; // clave de proyecto; null = el más reciente
+let session = null; // sesión elegida a mano dentro del proyecto
+const ents = new Map(); // agent.id -> { person, label, desk, link, walk }
+
+const currentProject = () => projects.find(p => p.key === selected)
+  || [...projects].sort((a, b) => b.lastAt - a.lastAt)[0] || null;
+function currentRoom() {
+  const p = currentProject();
+  if (!p) return null;
+  return rooms[p.rooms.includes(session) ? session : p.rooms[0]] || null;
+}
+function select(key) {
+  selected = key; session = null;
+  if (key) localStorage.setItem('oficina.project', key); else localStorage.removeItem('oficina.project');
+  refresh();
+}
+
+function syncEntities(room) {
+  const agents = room ? room.agents : {};
+  for (const [id, e] of ents) {
+    if (!agents[id]) { scene.remove(e.person); e.label.remove(); dropLink(e.link); DESKS[e.desk].ring.material.opacity = 0; ents.delete(id); }
+  }
+  for (const a of Object.values(agents)) {
+    let e = ents.get(a.id);
+    const di = deskIndex(a.desk), desk = DESKS[di];
+    if (!e) {
+      const person = makePerson(a.name);
+      const fresh = a.status === 'trabajando' && Date.now() - a.startedAt < 15000;
+      if (fresh) { person.position.set(IRIS_POS.x + 1.2, 0, 0.9); }
+      else { person.position.copy(desk.seat); sit(person, true); }
+      person.rotation.y = 0;
+      e = { person, label: makeLabel(false), desk: di, link: null, walk: fresh ? { from: person.position.clone(), t: 0 } : null };
+      ents.set(a.id, e);
+    }
+    e.agent = a;
+    const s = st(a.status), col = colorFor(a.name);
+    desk.ring.material.color.set(s.c); desk.ring.material.opacity = 0.85;
+    desk.screen.material.emissive.set(a.status === 'trabajando' ? '#16a34a' : a.status === 'fallido' ? '#7f1d1d' : '#1e3a5f');
+    if (a.status === 'trabajando' && !e.link) e.link = makeLink(desk, col);
+    if (a.status !== 'trabajando' && e.link) { dropLink(e.link); e.link = null; }
+    e.label.innerHTML = `${esc(a.name)}${roleOf(a.name) ? ` <b>· ${esc(roleOf(a.name))}</b>` : ''} <em>· ${a.status === 'terminado' ? '✓ ' : ''}${esc(s.t)}</em>`;
+  }
+  const irisSt = room ? room.iris.status : 'fuera';
+  irisRing.material.color.set(st(irisSt).c);
+  irisLabel.innerHTML = `Iris${roleOf('Iris') ? ` <b>· ${esc(roleOf('Iris'))}</b>` : ''} <em>· ${esc(st(irisSt).t)}</em>`;
+  iris.visible = !!room; irisRing.visible = !!room; irisLabel.style.display = room ? '' : 'none';
+}
+
+// ---------------------------------------------------------------- paneles
+function avatar(name, boss, status) {
+  const bg = boss ? ((PEOPLE.Iris && PEOPLE.Iris.shirt) || '#16a34a') : colorFor(name), ink = inkFor(bg);
+  const dot = status ? `<span class="sd" style="background:${st(status).c}"></span>` : '';
+  return `<div class="avatar" style="background:${esc(bg)};color:${ink}${ink === '#fff' ? '' : ';text-shadow:none'}">${esc(name[0] || '?')}${dot}</div>`;
+}
+
+// ---------------------------------------------------------------- paneles plegables y modo foco
+const FOCUS_KEY = 'agentopolis.focus';
+const RAIL_AVATARS = 5; // más allá se resume con «+N»
+let focusMode = localStorage.getItem(FOCUS_KEY) === '1';
+let manualFold = { left: null, right: null }; // 'open' | 'closed' | null (automático)
+let seen = { room: null, agents: 0 };
+function applyFolds(roomId, agentCount) {
+  // un subagente nuevo en la misma sala devuelve a lo automático (que abre) el panel cerrado a mano
+  if (roomId === seen.room && agentCount > seen.agents) manualFold = Object.fromEntries(Object.entries(manualFold).map(([k, v]) => [k, v === 'closed' ? null : v]));
+  seen = { room: roomId, agents: agentCount };
+  document.body.classList.toggle('focus', focusMode);
+  $('#focus').setAttribute('aria-pressed', String(focusMode));
+  for (const side of ['left', 'right']) {
+    const folded = isFolded({ manual: manualFold[side], focus: focusMode, hasAgents: agentCount > 0 });
+    document.body.classList.toggle(`${side}-rail`, folded);
+    $(`#${side}Rail`).setAttribute('aria-expanded', 'false');
+    $(`#${side} .fold`).setAttribute('aria-expanded', String(!folded));
+  }
+}
+function setFold(side, value) { manualFold = { ...manualFold, [side]: value }; renderPanels(); }
+document.addEventListener('click', e => {
+  const b = e.target.closest('.rail, .fold'); if (!b) return;
+  const side = b.dataset.side, opening = b.classList.contains('rail');
+  setFold(side, opening ? 'open' : 'closed');
+  // el botón pulsado desaparece: el foco pasa a su pareja para no perderse
+  $(opening ? `#${side} .fold` : `#${side}Rail`).focus();
+});
+$('#focus').addEventListener('click', () => {
+  focusMode = !focusMode;
+  localStorage.setItem(FOCUS_KEY, focusMode ? '1' : '0');
+  manualFold = { left: null, right: null };
+  renderPanels();
+});
+function railHtml(cur, agents) {
+  const running = agents.filter(a => a.status === 'trabajando').length;
+  const people = cur ? [avatar('Iris', true, cur.iris.status), ...agents.slice(0, RAIL_AVATARS - 1).map(a => avatar(a.name, false, a.status))] : [];
+  const extra = agents.length > RAIL_AVATARS - 1 ? `<span class="more">+${agents.length - RAIL_AVATARS + 1}</span>` : '';
+  const left = people.join('') + extra + '<span class="vlabel">Agentes</span>';
+  const right = `<span class="ico" aria-hidden="true">☰</span><span class="badge ${running ? '' : 'idle'}" title="${running} en marcha">${running}</span><span class="vlabel">${running ? 'Tareas en marcha' : 'Sin tareas'}</span>`;
+  return { left, right };
+}
+// solo toca la página si algo ha cambiado: así no se pierden clics al repintar cada segundo
+function setHtml(el, html) { if (el._html !== html) { el._html = html; el.innerHTML = html; } }
+function renderPanels() {
+  const cur = currentRoom(), project = currentProject();
+  const chips = projects.map(p => `<button class="chip ${project && p.key === project.key ? 'on' : ''}" data-key="${esc(p.key)}" title="${esc(p.cwd)}"><span class="dot ${p.live.length || p.term.open ? 'live' : ''}"></span>${esc(p.name)}${p.term.open ? ' ›_' : ''}<span class="x" data-remove title="Quitar de la oficina (no borra nada del disco)">×</span></button>`).join('');
+  setHtml($('#rooms'), chips);
+  fadeRooms();
+  const live = project ? project.live.map(id => rooms[id]).filter(Boolean) : [];
+  setHtml($('#sessions'), live.length > 1
+    ? live.map(r => `<button class="chip ${cur && r.id === cur.id ? 'on' : ''}" data-id="${esc(r.id)}" title="${esc(r.iris.task)}">${r.term ? 'Oficina' : 'IDE'} · ${hhmm(r.startedAt).slice(0, 5)}</button>`).join('') : '');
+  $('#welcome').style.display = project ? 'none' : 'block';
+
+  const agents = cur ? Object.values(cur.agents).sort((a, b) => (a.status === 'trabajando' ? 0 : 1) - (b.status === 'trabajando' ? 0 : 1) || b.startedAt - a.startedAt) : [];
+  applyFolds(cur ? cur.id : null, agents.length);
+  const rails = railHtml(cur, agents);
+  setHtml($('#leftRail'), rails.left);
+  setHtml($('#rightRail'), rails.right);
+
+  if (!cur) { $('#agents').innerHTML = '<div class="empty">Sin sesiones todavía.</div>'; $('#tasks').innerHTML = ''; $('#log').innerHTML = ''; return; }
+
+  const irisS = st(cur.iris.status);
+  $('#agents').innerHTML =
+    `<div class="agent boss">${avatar('Iris', true)}<div><div class="n">Iris</div><div class="s"><span class="sd" style="background:${irisS.c}"></span>${esc(irisS.t)}${cur.iris.lastTool ? ` · ${esc(cur.iris.lastTool)}` : ''}</div><div class="t">${esc(roleOf('Iris') || 'Coordinadora')} · ${esc(cur.project)}</div></div></div>` +
+    agents.map(a => { const s = st(a.status); return `<div class="agent ${a.status !== 'trabajando' ? 'done' : ''}">${avatar(a.name)}<div><div class="n">${esc(a.name)}</div><div class="s"><span class="sd" style="background:${s.c}"></span>${esc(s.t)}${a.status === 'trabajando' && a.lastTool ? ` · ${esc(a.lastTool)}` : ''}</div><div class="t" title="${esc(a.type)}">${roleOf(a.name) ? `${esc(roleOf(a.name))} · ` : ''}${esc(a.type)}</div></div></div>`; }).join('');
+
+  const turnAgents = agents.filter(a => a.turn === cur.turn);
+  const doneN = turnAgents.filter(a => a.status !== 'trabajando').length;
+  const pct = turnAgents.length ? Math.round(doneN / turnAgents.length * 100) : (cur.iris.status === 'esperando' ? 100 : 0);
+  let html = cur.iris.task ? `<div class="prompt"><small>TAREA ACTUAL</small>${esc(cur.iris.task)}</div>` : '';
+  if (turnAgents.length) html += `<div class="turnbar">Progreso del reparto: ${doneN}/${turnAgents.length}<div class="bar"><b style="width:${pct}%"></b></div></div>`;
+  html += agents.map(a => {
+    const running = a.status === 'trabajando';
+    const time = running ? ago(a.startedAt) : (a.endedAt ? `${Math.round((a.endedAt - a.startedAt) / 1000)}s` : '');
+    return `<div class="task" title="${esc(a.prompt)}"><div class="h"><span>${esc(a.description)}</span><span style="color:${st(a.status).c}">${running ? '⏳' : a.status === 'fallido' ? '✕' : '✓'} ${time}</span></div><div class="who">${esc(a.name)} · ${esc(a.type)}${a.tools ? ` · ${a.tools} acciones` : ''}</div><div class="bar ${running ? 'run' : ''} ${a.status === 'fallido' ? 'fail' : ''}"><b style="width:100%"></b></div></div>`;
+  }).join('');
+  if (!agents.length) html += `<div class="empty">${cur.iris.status === 'esperando' ? 'Sin tareas delegadas. Iris está libre.' : 'Iris trabaja sola en esta tarea (no ha hecho falta repartir).'}</div>`;
+  $('#tasks').innerHTML = html;
+  $('#log').innerHTML = cur.log.slice(-10).reverse().map(l => `<div><span>${hhmm(l.at)}</span>${esc(l.text)}</div>`).join('');
+}
+
+// ---------------------------------------------------------------- captura (📷)
+// Compone en un PNG el fondo, la escena 3D y las etiquetas de nombre, y lo descarga.
+function capture() {
+  renderer.render(scene, camera);
+  const dpr = canvas.width / innerWidth;
+  const out = document.createElement('canvas');
+  out.width = canvas.width; out.height = canvas.height;
+  const ctx = out.getContext('2d');
+  const bg = ctx.createRadialGradient(out.width / 2, out.height * 0.3, 0, out.width / 2, out.height * 0.3, out.width * 0.75);
+  bg.addColorStop(0, T.background[0]); bg.addColorStop(0.55, T.background[1]); bg.addColorStop(1, T.background[2]);
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, out.width, out.height);
+  ctx.drawImage(canvas, 0, 0);
+  ctx.font = `700 ${12 * dpr}px ${T.font || '"Segoe UI", system-ui, sans-serif'}`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+  for (const el of labelsEl.children) {
+    if (el.style.display === 'none' || !el.textContent) continue;
+    const x = (el._x || 0) * dpr, y = (el._y || 0) * dpr;
+    const w = ctx.measureText(el.textContent).width + 18 * dpr;
+    ctx.fillStyle = el.classList.contains('boss') ? ((T.panel || {}).labelBoss || 'rgba(22,101,52,.92)') : ((T.panel || {}).label || 'rgba(12,24,17,.82)');
+    ctx.beginPath(); ctx.roundRect(x - w / 2, y - 22 * dpr, w, 20 * dpr, 10 * dpr); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.fillText(el.textContent, x, y - 5 * dpr);
+  }
+  const cur = currentRoom();
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-');
+  const a = document.createElement('a');
+  a.href = out.toDataURL('image/png');
+  a.download = `agentopolis-${cur ? cur.project : 'oficina'}-${stamp}.png`;
+  a.click();
+}
+$('#snap').addEventListener('click', capture);
+$('#customize').addEventListener('click', () => openSetup(CFG));
+
+$('#rooms').addEventListener('click', e => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  if (e.target.hasAttribute('data-remove')) { askRemove(projects.find(p => p.key === b.dataset.key)); return; }
+  select(b.dataset.key);
+});
+$('#addProject').onclick = pickFolder;
+// los chips que no caben: la rueda los desplaza en horizontal y los bordes se difuminan
+function fadeRooms() {
+  const r = $('#rooms');
+  r.classList.toggle('fade-l', r.scrollLeft > 1);
+  r.classList.toggle('fade-r', r.scrollLeft + r.clientWidth < r.scrollWidth - 1);
+}
+$('#rooms').addEventListener('wheel', e => {
+  const r = e.currentTarget; if (r.scrollWidth <= r.clientWidth) return;
+  r.scrollLeft += e.deltaY || e.deltaX; e.preventDefault();
+}, { passive: false });
+$('#rooms').addEventListener('scroll', fadeRooms, { passive: true });
+addEventListener('resize', fadeRooms);
+$('#sessions').addEventListener('click', e => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  session = b.dataset.id; refresh();
+});
+function askRemove(p) {
+  if (!p) return;
+  if (!p.term.open) { send('removeProject', { key: p.key }); return; }
+  $('#removeText').textContent = `${p.name} tiene una conversación abierta. Si lo quitas se cierra, y lo que esté haciendo se interrumpe.`;
+  $('#removeOk').onclick = () => { $('#remove').close(); send('removeProject', { key: p.key }); };
+  $('#remove').showModal();
+}
+$('#removeCancel').onclick = () => $('#remove').close();
+
+let lastRoomId = null;
+function refresh() {
+  const cur = currentRoom();
+  if ((cur && cur.id) !== lastRoomId) { // cambio de sala: limpiar
+    for (const [, e] of ents) { scene.remove(e.person); e.label.remove(); dropLink(e.link); }
+    ents.clear(); DESKS.forEach(d => { d.ring.material.opacity = 0; d.screen.material.emissive.set('#0b1220'); });
+    lastRoomId = cur && cur.id;
+  }
+  syncEntities(cur);
+  renderPanels();
+  showProject(currentProject(), key => (projects.find(p => p.key === key) || { name: key }).name);
+  markShadows(); wake();
+}
+setInterval(renderPanels, 1000);
+
+// ---------------------------------------------------------------- conexión con la aplicación
+function setLive(ok, text) { $('#live').classList.toggle('off', !ok); $('#live span').textContent = text; }
+on('snapshot', m => {
+  for (const k of Object.keys(rooms)) delete rooms[k];
+  Object.assign(rooms, m.rooms);
+  projects = m.projects;
+  setLive(true, 'EN DIRECTO');
+  refresh();
+});
+on('projects', m => { projects = m.projects; refresh(); });
+on('room', m => { rooms[m.room.id] = m.room; }); // justo después llega 'projects', que repinta
+on('remove', m => { delete rooms[m.id]; });
+on('select', m => select(m.key));
+on('reload', () => { saveCamera(); location.reload(); }); // office.json cambiado: se monta de nuevo
+on('warning', m => setLive(false, m.text));
+on('dead', () => setLive(false, 'SE HA PARADO: CIERRA Y ABRE LA OFICINA'));
+if (CFG.setup) openSetup(CFG); // primera vez
+if (connected) send('ready'); else setLive(false, 'ABRE LA APLICACIÓN');
+
+// ---------------------------------------------------------------- animación
+// fps según actividad: 30 con movimiento, 20 con agentes trabajando, 2 en reposo; 0 con la pestaña oculta.
+const clock = new THREE.Clock();
+let lastFrame = 0, wakeUntil = 0, lastShadow = 0;
+function wake(ms = 1500) { wakeUntil = Math.max(wakeUntil, performance.now() + ms); }
+function targetFps() {
+  if (document.hidden) return 0;
+  if (drag || performance.now() < wakeUntil) return 30;
+  for (const [, e] of ents) if (e.walk) return 30;
+  const cur = currentRoom();
+  const st0 = cur ? cur.iris.status : 'fuera';
+  if (st0 === 'repartiendo' || st0 === 'pensando') return 20;
+  for (const [, e] of ents) if (e.agent && e.agent.status === 'trabajando') return 20;
+  return 2;
+}
+function loop(now) {
+  requestAnimationFrame(loop);
+  const fps = targetFps();
+  if (!fps || now - lastFrame < 1000 / fps - 2) return;
+  lastFrame = now;
+  tick(now);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+function tick(now) {
+  const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
+  const cur = currentRoom(), irisSt = cur ? cur.iris.status : 'fuera';
+  const busy = irisSt === 'repartiendo' || irisSt === 'pensando';
+  holoCone.rotation.y += dt * (busy ? 2.2 : 0.4);
+  holoCore.rotation.y -= dt * (busy ? 3 : 0.6);
+  holoCore.position.y = 0.95 + Math.sin(t * 2) * 0.08;
+  holoMat.opacity = busy ? 0.45 + Math.sin(t * 6) * 0.12 : 0.22;
+  holoLight.intensity = busy ? 10 + Math.sin(t * 6) * 3 : 3;
+  // Iris: gesticula al repartir
+  const iu = iris.userData;
+  iu.armR.rotation.x = busy ? -1.2 + Math.sin(t * 5) * 0.5 : 0;
+  iu.head.rotation.y = busy ? Math.sin(t * 1.5) * 0.4 : 0;
+  if (iu.star) iu.star.rotation.y += dt * 2;
+  irisRing.material.opacity = 0.55 + Math.sin(t * 3) * 0.25;
+  placeLabel(irisLabel, iris, 2.55);
+
+  for (const [, e] of ents) {
+    const p = e.person, u = p.userData, desk = DESKS[e.desk], a = e.agent || {};
+    if (e.walk) { // caminar desde la mesa de Iris hasta su puesto
+      e.walk.t += dt / 1.8;
+      const k = Math.min(1, e.walk.t), ease = k * k * (3 - 2 * k);
+      p.position.lerpVectors(e.walk.from, desk.seat, ease);
+      p.position.y = Math.abs(Math.sin(k * Math.PI * 6)) * 0.08;
+      const dir = desk.seat.clone().sub(e.walk.from);
+      p.rotation.y = Math.atan2(dir.x, dir.z);
+      u.legs.rotation.x = Math.sin(k * Math.PI * 12) * 0.5;
+      if (k >= 1) { e.walk = null; p.position.copy(desk.seat); p.rotation.y = 0; sit(p, true); }
+      shadowsDirty = true;
+    } else if (a.status === 'trabajando') { // teclear
+      u.armL.rotation.x = -1.1 + Math.sin(t * 14 + e.desk) * 0.15;
+      u.armR.rotation.x = -1.1 + Math.cos(t * 14 + e.desk) * 0.15;
+      u.head.rotation.x = Math.sin(t * 2 + e.desk) * 0.05;
+      p.position.y = 0;
+    } else { // terminado: relajado
+      u.armL.rotation.x = u.armR.rotation.x = -0.3;
+      u.head.rotation.x = -0.15;
+    }
+    if (e.link) for (const pk of e.link.packets) pk.position.copy(e.link.curve.getPoint((t * 0.45 + pk.userData.o) % 1));
+    if (a.status === 'trabajando') desk.ring.material.opacity = 0.6 + Math.sin(t * 4 + e.desk) * 0.3;
+    placeLabel(e.label, p, 2.3);
+  }
+  // sombras: solo cuando algo se ha movido, y como mucho 4 veces por segundo
+  if (shadowsDirty && now - lastShadow > 250) { renderer.shadowMap.needsUpdate = true; shadowsDirty = false; lastShadow = now; }
+  renderer.render(scene, camera);
+}
+wake(); requestAnimationFrame(loop);
+setTimeout(() => { $('#hint').hidden = true; }, 8000);

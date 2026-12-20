@@ -1,0 +1,10 @@
+{
+  "name": "agentopolis-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Dependencias de la aplicación de escritorio (las instala scripts/install-app.js)",
+  "license": "MIT",
+  "dependencies": {
+    "node-pty": "1.1.0"
+  }
+}

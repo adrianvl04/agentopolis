@@ -1,0 +1,16 @@
+{
+  "name": "agentopolis",
+  "owner": { "name": "adrianvl04" },
+  "metadata": {
+    "description": "Agentopolis: oficina virtual 3D para ver trabajar a los agentes de Claude Code en directo."
+  },
+  "plugins": [
+    {
+      "name": "agentopolis",
+      "source": "./",
+      "description": "Oficina virtual 3D en directo: Iris reparte el trabajo entre subagentes y tú lo ves en una aplicación de escritorio.",
+      "version": "1.0.0",
+      "category": "productivity"
+    }
+  ]
+}

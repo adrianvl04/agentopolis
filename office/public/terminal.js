@@ -1,0 +1,251 @@
+// Panel inferior con Claude Code: una terminal por proyecto; solo se ve la del proyecto elegido.
+import { Terminal } from './vendor/xterm.js';
+import { FitAddon } from './vendor/xterm-addon-fit.js';
+import { on, send, openLink, quitApp } from './bridge.js';
+
+const $ = s => document.querySelector(s);
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const PASTE_HINT = 'Ctrl+V pega texto · Alt+V pega una imagen · Mayús+Intro salta de línea';
+const KEYS = { mode: '\x1b[Z', stop: '\x1b' };
+const COMMANDS = { new: '/clear', pick: '/resume', model: '/model' };
+const COMMAND_DELAY_MS = 150; // Claude Code necesita un instante entre el texto y el Intro
+
+const views = new Map(); // clave de proyecto -> { term, fit, el, id }
+let project = null; // proyecto elegido, tal como lo manda la aplicación
+let opening = null; // clave que se está abriendo
+let nameOf = key => key;
+
+const panel = $('#term'), screen = $('#termScreen'), start = $('#termStart'), notice = $('#termNotice');
+
+function createView(key, id) {
+  const el = document.createElement('div');
+  el.className = 'xterm-host';
+  screen.appendChild(el);
+  const term = new Terminal({
+    fontFamily: '"Cascadia Mono", Consolas, monospace', fontSize: 13, scrollback: 3000, cursorBlink: false,
+    theme: { background: '#0b0b0f', foreground: '#e8e8ea', cursor: css('--accent') || '#4ade80', selectionBackground: '#4b5563' },
+    linkHandler: { activate: (_e, url) => openLink(url) }
+  });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  term.open(el);
+  term.onData(data => send('term:write', { key, data }));
+  term.onResize(({ cols, rows }) => send('term:resize', { key, cols, rows }));
+  term.attachCustomKeyEventHandler(e => handleKey(e, key, term));
+  const view = { term, fit, el, id };
+  views.set(key, view);
+  return view;
+}
+
+// false = la terminal no procesa la tecla
+function handleKey(e, key, term) {
+  if (e.type !== 'keydown') return !(e.key === 'Enter' && e.shiftKey);
+  if (e.key === 'Enter' && e.shiftKey) {
+    e.preventDefault();
+    send('term:write', { key, data: '\x1b\r' }); // salto de línea sin enviar
+    return false;
+  }
+  if (!e.ctrlKey || e.altKey) return true;
+  const k = e.key.toLowerCase();
+  if (k === 'v') return false; // lo pega el navegador
+  if (k === 'c' && term.hasSelection()) {
+    e.preventDefault();
+    navigator.clipboard.writeText(term.getSelection()).catch(err => say(`No se ha podido copiar: ${err.message}`));
+    term.clearSelection();
+    return false;
+  }
+  return true;
+}
+
+function dropView(key) {
+  const v = views.get(key);
+  if (!v) return;
+  v.term.dispose();
+  v.el.remove();
+  views.delete(key);
+}
+
+const isOpen = () => !panel.hidden && !panel.classList.contains('min');
+const current = () => (project ? views.get(project.key) : null);
+
+function say(text) {
+  notice.textContent = text;
+  notice.hidden = !text;
+}
+
+function fitCurrent() {
+  const v = current();
+  if (v && isOpen()) v.fit.fit();
+}
+// la escena 3D recoloca la cámara al recibir 'resize'
+const layoutChanged = () => dispatchEvent(new Event('resize'));
+
+function render() {
+  if (panel.hidden === !!project) { panel.hidden = !project; layoutChanged(); }
+  if (!project) return;
+  const view = current();
+  for (const [key, v] of views) v.el.hidden = key !== project.key;
+  $('#termTitle').textContent = project.name;
+  start.hidden = !!view;
+  $('#startResume').hidden = !project.term.resumable;
+  $('#startNew').disabled = $('#startPick').disabled = $('#startResume').disabled = opening === project.key;
+  for (const b of panel.querySelectorAll('[data-act]')) b.disabled = !view;
+  fitCurrent();
+}
+
+function open(mode) {
+  opening = project.key;
+  say('');
+  const cols = Math.max(40, Math.floor((screen.clientWidth - 16) / 7.2));
+  const rows = Math.max(10, Math.floor((screen.clientHeight - 8) / 15));
+  send('term:open', { key: project.key, mode, cols, rows });
+  render();
+}
+
+function runCommand(text) {
+  const key = project.key;
+  send('term:write', { key, data: text });
+  setTimeout(() => send('term:write', { key, data: '\r' }), COMMAND_DELAY_MS);
+}
+
+function act(name) {
+  const view = current();
+  if (!view) return;
+  if (name === 'close') send('term:close', { key: project.key });
+  else if (KEYS[name]) send('term:write', { key: project.key, data: KEYS[name] });
+  else if (COMMANDS[name]) runCommand(COMMANDS[name]);
+  view.term.focus();
+}
+
+function askLimit({ key, mode, running }) {
+  opening = null;
+  const dialog = $('#limit'), list = $('#limitList');
+  list.replaceChildren(...running.map(({ key: other, busy }) => {
+    const b = document.createElement('button');
+    b.className = 'btn';
+    b.textContent = `Cerrar ${nameOf(other)}${busy ? ' (está trabajando)' : ''}`;
+    b.onclick = () => {
+      dialog.close();
+      send('term:close', { key: other, force: true });
+      if (project && project.key === key) open(mode);
+    };
+    return b;
+  }));
+  dialog.showModal();
+  render();
+}
+
+on('term:opened', m => {
+  if (opening === m.key) opening = null;
+  dropView(m.key);
+  const view = createView(m.key, m.id);
+  if (m.data) view.term.write(m.data);
+  render();
+  if (project && project.key === m.key) view.term.focus();
+});
+on('term:data', m => { const v = views.get(m.key); if (v && v.id === m.id) v.term.write(m.data); });
+on('term:closed', m => {
+  const v = views.get(m.key);
+  if (!v || v.id !== m.id) return;
+  dropView(m.key);
+  if (project && project.key === m.key) say(m.saved ? 'Conversación guardada. Pulsa «Seguir donde lo dejé» para continuar.' : 'Claude Code se ha cerrado.');
+  render();
+});
+on('term:error', m => {
+  if (opening === m.key) opening = null;
+  if (project && project.key === m.key) say(m.text);
+  render();
+});
+on('term:limit', askLimit);
+
+function confirmLoss(text, label, action) {
+  const dialog = $('#confirm');
+  $('#confirmText').textContent = text;
+  $('#confirmOk').textContent = label;
+  $('#confirmOk').onclick = () => { dialog.close(); action(); };
+  if (!dialog.open) dialog.showModal();
+}
+$('#confirmCancel').onclick = () => $('#confirm').close();
+on('term:confirm', m => confirmLoss(`${nameOf(m.key)} está trabajando o tiene algo sin enviar. Si lo cierras, se interrumpe.`, 'Cerrar igualmente',
+  () => send('term:close', { key: m.key, force: true })));
+on('quit:confirm', m => confirmLoss(`Todavía hay trabajo en marcha o algo sin enviar en: ${m.keys.map(nameOf).join(', ')}. Si sales, se interrumpe.`, 'Salir igualmente', quitApp));
+// minimizada no se ve ningún proyecto: así el que esté en reposo también puede cerrarse por ahorro
+document.addEventListener('visibilitychange', () => send('term:show', { key: document.hidden || !project ? null : project.key }));
+
+$('#startNew').onclick = () => open('new');
+$('#startPick').onclick = () => open('pick');
+$('#startResume').onclick = () => open('resume');
+$('#limitCancel').onclick = () => $('#limit').close();
+panel.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) act(b.dataset.act); });
+
+function setSize(cls) {
+  const on_ = !panel.classList.contains(cls);
+  panel.classList.remove('min', 'max');
+  panel.classList.toggle(cls, on_);
+  document.body.classList.toggle('term-max', panel.classList.contains('max'));
+  localStorage.setItem('agentopolis.term', panel.classList.contains('min') ? 'min' : '');
+  fitCurrent();
+  layoutChanged();
+}
+$('#termMin').onclick = () => setSize('min');
+$('#termMax').onclick = () => setSize('max');
+if (localStorage.getItem('agentopolis.term') === 'min') panel.classList.add('min');
+
+// alto de la terminal: se arrastra desde el borde superior (o flechas con el tirador enfocado) y se recuerda
+const HEIGHT_KEY = 'agentopolis.termHeight';
+const MIN_TERM_PX = 180, MAX_TERM_SHARE = 0.75, KEY_STEP_PX = 40;
+const TOP_PX = 86, MIN_SCENE_PX = 150; // la terminal nunca tapa del todo la oficina
+const grip = $('#termGrip');
+const clampHeight = px => Math.round(Math.max(MIN_TERM_PX, Math.min(innerHeight * MAX_TERM_SHARE, innerHeight - TOP_PX - MIN_SCENE_PX, px)));
+function setHeight(px, save) {
+  const h = clampHeight(px);
+  document.documentElement.style.setProperty('--term-h', `${h}px`);
+  grip.setAttribute('aria-valuenow', String(h));
+  grip.setAttribute('aria-valuemin', String(MIN_TERM_PX));
+  grip.setAttribute('aria-valuemax', String(clampHeight(Infinity)));
+  if (save) localStorage.setItem(HEIGHT_KEY, String(h));
+}
+const savedHeight = Number(localStorage.getItem(HEIGHT_KEY));
+if (Number.isFinite(savedHeight) && savedHeight > 0) setHeight(savedHeight, false);
+grip.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  grip.focus();
+  grip.setPointerCapture(e.pointerId);
+  document.body.classList.add('dragging');
+  const bottom = panel.getBoundingClientRect().bottom;
+  let frame = 0;
+  const listeners = new AbortController();
+  const move = ev => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => setHeight(bottom - ev.clientY, false)); };
+  const end = ev => {
+    if (listeners.signal.aborted) return; // pointerup y lostpointercapture llegan juntos
+    listeners.abort();
+    cancelAnimationFrame(frame);
+    document.body.classList.remove('dragging');
+    setHeight(ev.type === 'pointerup' ? bottom - ev.clientY : panel.getBoundingClientRect().height, true);
+  };
+  grip.addEventListener('pointermove', move, { signal: listeners.signal });
+  grip.addEventListener('pointerup', end, { signal: listeners.signal });
+  grip.addEventListener('pointercancel', end, { signal: listeners.signal });
+  grip.addEventListener('lostpointercapture', end, { signal: listeners.signal });
+});
+grip.addEventListener('keydown', e => {
+  const now = panel.getBoundingClientRect().height;
+  const target = { ArrowUp: now + KEY_STEP_PX, ArrowDown: now - KEY_STEP_PX, Home: MIN_TERM_PX, End: Infinity }[e.key];
+  if (target === undefined) return;
+  e.preventDefault();
+  setHeight(target, true);
+});
+$('#termHint').textContent = PASTE_HINT;
+new ResizeObserver(fitCurrent).observe(screen);
+
+/** Muestra la terminal del proyecto elegido (null = ninguno). */
+export function showProject(next, getName) {
+  nameOf = getName;
+  const changed = (next && next.key) !== (project && project.key);
+  const before = project && JSON.stringify(project.term);
+  project = next;
+  if (changed) { say(''); send('term:show', { key: next ? next.key : null }); }
+  if (changed || before !== (next && JSON.stringify(next.term))) render();
+  if (changed && current() && isOpen()) current().term.focus();
+}

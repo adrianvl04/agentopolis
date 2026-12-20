@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agentopolis · Oficina Virtual</title>
+<link id="favicon" rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='5' y='7' width='22' height='16' rx='3' fill='%23e9a27a'/><rect x='8' y='23' width='3' height='5' fill='%23c97f5a'/><rect x='14' y='23' width='3' height='5' fill='%23c97f5a'/><rect x='20' y='23' width='3' height='5' fill='%23c97f5a'/><circle cx='12' cy='14' r='1.6' fill='%23222'/><circle cx='20' cy='14' r='1.6' fill='%23222'/></svg>">
+<link rel="stylesheet" href="/vendor/xterm.css">
+<link rel="stylesheet" href="/setup.css">
+<style>
+  :root {
+    --glass: rgba(22, 46, 32, .9);
+    --glass-2: rgba(44, 84, 58, .55);
+    --line: rgba(160, 230, 180, .22);
+    --text: #f1f7f2;
+    --muted: #b9d4c0;
+    --green: #4ade80;
+    --amber: #fbbf24;
+    --blue: #60a5fa;
+    --red: #f87171;
+    --cyan: #67e8f9;
+    /* tema: office.js los sobrescribe con office.json */
+    --accent: #4ade80;
+    --accent-soft: rgba(74,222,128,.22);
+    --label: rgba(12,24,17,.78);
+    --label-boss: rgba(22,101,52,.9);
+    --font: "Segoe UI", system-ui, -apple-system, sans-serif;
+    --display-font: var(--font);
+    --bg: radial-gradient(ellipse at 50% 30%, #1f3a2a 0%, #0f1d15 55%, #080f0b 100%);
+    /* diseño: paneles laterales y terminal comparten estas medidas */
+    --gap: 14px;
+    --left-w: 300px;
+    --right-w: 340px;
+    --rail-w: 58px;
+    --term-h: 40vh;
+    --duration: .25s;
+    --ease: cubic-bezier(.2, .8, .2, 1);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; color: var(--text);
+    font: 14px/1.35 var(--font);
+    background: var(--bg); }
+  #scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; } /* sin esto el lienzo se pinta a su tamaño interno (×1.25) y se descuadra */
+  #labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+
+  .glass { background: var(--glass); border: 1px solid var(--line); border-radius: 18px;
+    box-shadow: 0 10px 40px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.08); }
+
+  header { position: fixed; top: 14px; left: 14px; right: 14px; height: 58px; display: flex; align-items: center; gap: 14px; padding: 0 16px; z-index: 5; }
+  .logo { width: 34px; height: 34px; border-radius: 50%; background: rgba(0,0,0,.35); display: grid; place-items: center; border: 1px solid var(--line); overflow: hidden; }
+  .logo img { width: 100%; height: 100%; display: block; }
+  h1 { font: 700 21px/1 var(--display-font); margin: 0; letter-spacing: .3px; white-space: nowrap; }
+  h1 small { font: 500 12px var(--font); color: var(--muted); margin-left: 8px; letter-spacing: .4px; text-transform: uppercase; }
+  #rooms { display: flex; gap: 6px; overflow-x: auto; flex: 0 1 auto; min-width: 0; scrollbar-width: none; }
+  /* si los chips no caben, los bordes se difuminan para que se note que hay más */
+  #rooms.fade-l { -webkit-mask-image: linear-gradient(90deg, transparent, #000 28px); mask-image: linear-gradient(90deg, transparent, #000 28px); }
+  #rooms.fade-r { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
+  #rooms.fade-l.fade-r { -webkit-mask-image: linear-gradient(90deg, transparent, #000 28px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(90deg, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
+  .chip { border: 1px solid var(--line); background: rgba(255,255,255,.05); color: var(--muted); border-radius: 999px; padding: 5px 12px; font-size: 12.5px; cursor: pointer; white-space: nowrap; }
+  .chip.on { background: var(--accent-soft); color: var(--text); border-color: var(--accent); }
+  .chip.closed { opacity: .5; }
+  .chip .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
+  .chip .dot.live { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .chip .x { margin-left: 8px; opacity: .45; padding: 0 2px; }
+  .chip .x:hover { opacity: 1; color: var(--red); }
+  .chip.add { border-style: dashed; flex: none; margin-right: auto; }
+  #sessions { display: flex; gap: 6px; flex-wrap: wrap; }
+  #sessions:empty { display: none; }
+  .btn { border: 1px solid var(--line); background: rgba(255,255,255,.07); color: var(--text); border-radius: 9px; padding: 5px 11px; font: 600 12.5px var(--font); cursor: pointer; white-space: nowrap; }
+  .btn:hover:not(:disabled), .btn.main { background: var(--accent-soft); border-color: var(--accent); }
+  .btn:disabled { opacity: .4; cursor: default; }
+  [hidden] { display: none !important; }
+  #term { position: fixed; left: calc(var(--left-w) + 2 * var(--gap)); right: calc(var(--right-w) + 2 * var(--gap)); bottom: var(--gap);
+    height: var(--term-h); min-height: 180px; max-height: max(180px, calc(100vh - 236px)); /* deja siempre una franja de oficina */ z-index: 6; display: flex; flex-direction: column; overflow: hidden;
+    transition: left var(--duration) var(--ease), right var(--duration) var(--ease); }
+  #term.max { left: var(--gap); right: var(--gap); top: 86px; height: auto; max-height: none; }
+  body.dragging #term { transition: none; }
+  body.dragging, body.dragging * { cursor: ns-resize !important; user-select: none; }
+  #termGrip { position: absolute; top: 0; left: 0; right: 0; height: 10px; cursor: ns-resize; z-index: 1; touch-action: none; outline: none; }
+  #termGrip::after { content: ""; position: absolute; top: 2px; left: 50%; width: 44px; height: 3px; margin-left: -22px; border-radius: 3px; background: var(--line); transition: background var(--duration); }
+  #termGrip:hover::after, #termGrip:focus-visible::after, body.dragging #termGrip::after { background: var(--accent); }
+  #termGrip:focus-visible::after { height: 4px; }
+  #term.min #termGrip, #term.max #termGrip { display: none; }
+  #term.min { height: 46px; min-height: 0; }
+  #term.min .body, #term.min .acts { display: none; }
+  #term .top { display: flex; align-items: center; gap: 6px; padding: 8px 10px; flex: none; overflow: hidden; }
+  #termTitle { font-weight: 700; flex: 1; min-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #term .acts { display: flex; gap: 5px; overflow-x: auto; scrollbar-width: none; }
+  #term .body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; background: #0b0b0f; }
+  #termScreen { position: relative; flex: 1; min-height: 0; }
+  .xterm-host { position: absolute; inset: 6px 4px 4px 10px; }
+  #termStart { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+  #termStart .row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  #termStart .btn { padding: 9px 16px; font-size: 13.5px; }
+  #termNotice { padding: 5px 12px; font-size: 12.5px; color: var(--amber); }
+  #termHint { font-size: 12px; color: var(--muted); }
+  dialog { color: var(--text); max-width: 420px; padding: 22px; }
+  dialog::backdrop { background: rgba(0,0,0,.55); }
+  dialog .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+  #snap, #customize, #focus { border: 1px solid var(--line); background: rgba(255,255,255,.06); color: var(--text); border-radius: 999px; width: 38px; height: 34px; font-size: 16px; cursor: pointer; flex: none; }
+  #snap:hover, #customize:hover, #focus:hover { background: var(--accent-soft); }
+  #focus[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
+  #live { display: flex; align-items: center; gap: 8px; background: rgba(0,0,0,.35); border-radius: 999px; padding: 7px 14px; font-weight: 700; font-size: 13px; letter-spacing: .6px; white-space: nowrap; }
+  #live i { width: 9px; height: 9px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 10px #ef4444; animation: blink 1.4s infinite; }
+  #live.off i { background: #777; box-shadow: none; animation: none; }
+  @keyframes blink { 50% { opacity: .35; } }
+
+  aside { position: fixed; top: 86px; bottom: var(--gap); padding: 14px; z-index: 4; display: flex; flex-direction: column; overflow: hidden;
+    transition: width var(--duration) var(--ease), padding var(--duration) var(--ease); }
+  #left { left: var(--gap); width: var(--left-w); }
+  #right { right: var(--gap); width: var(--right-w); }
+  aside .full { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; min-width: 0; }
+  aside .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  aside h2 { font-size: 16px; margin: 2px 4px 6px; font-weight: 700; white-space: nowrap; }
+  .fold { border: 1px solid transparent; background: none; color: var(--muted); border-radius: 8px; width: 28px; height: 26px; font-size: 15px; cursor: pointer; flex: none; }
+  .fold:hover, .fold:focus-visible { color: var(--text); border-color: var(--line); background: rgba(255,255,255,.07); }
+  /* barra plegada: solo avatares o un contador; al pulsarla se despliega */
+  .rail { display: none; flex: 1; flex-direction: column; align-items: center; gap: 10px; padding: 4px 0; border: 0; background: none; color: var(--text); cursor: pointer; font: inherit; border-radius: 12px; }
+  .rail:hover { background: rgba(255,255,255,.05); }
+  .rail:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .rail .avatar { width: 36px; height: 36px; font-size: 14px; position: relative; }
+  .rail .avatar .sd { position: absolute; right: -2px; bottom: -2px; width: 10px; height: 10px; border: 2px solid #111; }
+  .rail .more { font-size: 12px; color: var(--muted); }
+  .rail .ico { font-size: 20px; line-height: 1; }
+  .rail .badge { min-width: 24px; padding: 2px 7px; border-radius: 999px; background: var(--accent-soft); border: 1px solid var(--accent); font-size: 12px; font-weight: 700; }
+  .rail .badge.idle { background: none; border-color: var(--line); color: var(--muted); }
+  .rail .vlabel { writing-mode: vertical-rl; transform: rotate(180deg); font-size: 12px; color: var(--muted); letter-spacing: .5px; white-space: nowrap; }
+  body.left-rail { --left-w: var(--rail-w); }
+  body.right-rail { --right-w: var(--rail-w); }
+  body.left-rail #left, body.right-rail #right { padding: 10px 6px; }
+  body.left-rail #left .full, body.right-rail #right .full { display: none; }
+  body.left-rail #left .rail, body.right-rail #right .rail { display: flex; }
+  body.focus #hint { display: none; }
+  .scroll { overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 8px; padding-right: 2px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.2) transparent; }
+
+  .agent { display: flex; align-items: center; gap: 11px; padding: 9px 10px; border-radius: 13px; background: var(--glass-2); border: 1px solid transparent; transition: background .3s; }
+  .agent.boss { background: var(--accent-soft); border-color: var(--accent); }
+  .agent.done { opacity: .72; }
+  .avatar { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 16px; color: #fff; flex: none; border: 2px solid rgba(255,255,255,.75); text-shadow: 0 1px 2px rgba(0,0,0,.4); }
+  .agent .n { font-weight: 700; font-size: 15px; }
+  .agent .s { font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  .agent .t { font-size: 11px; color: var(--muted); opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
+  .sd { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+
+  .task { padding: 10px 12px; border-radius: 13px; background: var(--glass-2); }
+  .task .h { display: flex; justify-content: space-between; gap: 8px; font-weight: 650; font-size: 13.5px; }
+  .task .who { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .bar { height: 6px; background: rgba(255,255,255,.12); border-radius: 99px; margin-top: 8px; overflow: hidden; }
+  .bar > b { display: block; height: 100%; border-radius: 99px; background: var(--green); transition: width .6s; }
+  .bar.run > b { width: 100% !important; background: repeating-linear-gradient(-45deg, var(--accent) 0 10px, color-mix(in srgb, var(--accent) 75%, #000) 10px 20px); background-size: 28px 28px; animation: stripes 1s linear infinite; opacity: .85; }
+  .bar.fail > b { background: var(--red); }
+  @keyframes stripes { to { background-position: 28px 0; } }
+  .prompt { padding: 11px 12px; border-radius: 13px; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); font-size: 13px; }
+  .prompt small { display: block; color: var(--accent); font-weight: 700; font-size: 11px; letter-spacing: .5px; margin-bottom: 3px; }
+  .turnbar { font-size: 12px; color: var(--muted); }
+  .log { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.2) transparent; font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; max-height: 32%; overflow-y: auto; border-top: 1px solid var(--line); padding-top: 8px; }
+  .log div span { color: var(--muted); opacity: .7; margin-right: 6px; font-variant-numeric: tabular-nums; }
+  .empty { color: var(--muted); font-size: 13px; padding: 8px 6px; }
+
+  .lbl { position: absolute; left: 0; top: 0; will-change: transform; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 700; white-space: nowrap;
+    background: var(--label); border: 1px solid rgba(255,255,255,.18); color: #fff; display: flex; gap: 6px; align-items: center; transition: opacity .3s; }
+  .lbl.boss { background: var(--label-boss); border-color: var(--accent); font-size: 12.5px; }
+  .lbl b { font-weight: 600; color: color-mix(in srgb, var(--accent) 85%, #fff); }
+  .lbl.boss b { color: #fff; }
+  .lbl em { font-style: normal; font-weight: 500; color: var(--muted); }
+  .lbl.boss em { color: rgba(255,255,255,.8); }
+
+  #hint { position: fixed; top: 84px; left: 50%; transform: translateX(-50%); font-size: 12px; color: var(--muted); opacity: .7; z-index: 3; }
+  #welcome { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; z-index: 3; padding: 26px 30px; max-width: 420px; display: none; }
+  #welcome b { font-size: 17px; display: block; margin-bottom: 6px; }
+  #welcome p { color: var(--muted); margin: 0; }
+  @media (max-width: 1250px) { :root { --left-w: 210px; --right-w: 230px; } }
+  @media (prefers-reduced-motion: reduce) { aside, #term { transition: none; } }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div id="labels"></div>
+
+<header class="glass">
+  <div class="logo"><img id="brandLogo" hidden alt=""><svg id="defaultLogo" width="22" height="22" viewBox="0 0 32 32"><rect x="5" y="7" width="22" height="16" rx="3" fill="#e9a27a"/><rect x="8" y="23" width="3" height="5" fill="#c97f5a"/><rect x="14" y="23" width="3" height="5" fill="#c97f5a"/><rect x="20" y="23" width="3" height="5" fill="#c97f5a"/><circle cx="12" cy="14" r="1.6" fill="#222"/><circle cx="20" cy="14" r="1.6" fill="#222"/></svg></div>
+  <h1><span id="brandName">Agentopolis</span><small id="brandTagline">Oficina</small></h1>
+  <div id="rooms"></div>
+  <button id="addProject" class="chip add" title="Añadir la carpeta de un proyecto">+ Proyecto</button>
+  <button id="customize" title="Cambiar el nombre, el logo y el estilo de tu oficina" aria-label="Personalizar la oficina">🎨</button>
+  <button id="focus" title="Modo foco: plegar los paneles laterales para ver la oficina" aria-label="Modo foco" aria-pressed="false">⛶</button>
+  <button id="snap" title="Guardar captura de la oficina (PNG)">📷</button>
+  <div id="live" class="off"><i></i><span>CONECTANDO</span></div>
+</header>
+
+<aside id="left" class="glass">
+  <button class="rail" id="leftRail" data-side="left" title="Mostrar los agentes" aria-label="Mostrar los agentes" aria-expanded="false" aria-controls="left"></button>
+  <div class="full">
+    <div class="head"><h2>Agentes activos</h2><button class="fold" data-side="left" title="Plegar" aria-label="Plegar el panel de agentes">‹</button></div>
+    <div id="sessions"></div>
+    <div class="scroll" id="agents"></div>
+  </div>
+</aside>
+
+<aside id="right" class="glass">
+  <button class="rail" id="rightRail" data-side="right" title="Mostrar las tareas" aria-label="Mostrar las tareas" aria-expanded="false" aria-controls="right"></button>
+  <div class="full">
+    <div class="head"><h2 id="tasksTitle">Tareas en curso</h2><button class="fold" data-side="right" title="Plegar" aria-label="Plegar el panel de tareas">›</button></div>
+    <div class="scroll" id="tasks"></div>
+    <div class="log" id="log"></div>
+  </div>
+</aside>
+
+<div id="welcome" class="glass"><b>La oficina está vacía</b><p>Pulsa «+ Proyecto» y elige una carpeta para hablar con Claude Code desde aquí. Lo que hagas en el IDE también aparecerá.</p></div>
+<div id="hint">Arrastra para girar · rueda para zoom</div>
+
+<section id="term" class="glass" hidden>
+  <div id="termGrip" role="separator" aria-orientation="horizontal" aria-label="Cambiar el alto de la terminal" aria-controls="term" title="Arrastra para cambiar el alto" tabindex="0"></div>
+  <div class="top">
+    <span id="termTitle"></span>
+    <div class="acts">
+      <button class="btn" data-act="new" title="Empieza de cero (/clear). La actual queda guardada en Retomar">Nueva</button>
+      <button class="btn" data-act="pick" title="Elegir otra conversación (/resume)">Retomar</button>
+      <button class="btn" data-act="mode" title="Cambiar de modo: plan, automático… (Mayús+Tab)">Modo</button>
+      <button class="btn" data-act="model" title="Cambiar de modelo (/model)">Modelo</button>
+      <button class="btn" data-act="stop" title="Interrumpir a Claude (Esc)">Parar</button>
+      <button class="btn" data-act="close" title="Cerrar Claude Code en este proyecto y liberar memoria">Cerrar</button>
+    </div>
+    <button class="btn" id="termMax" title="Ampliar o restaurar">⤢</button>
+    <button class="btn" id="termMin" title="Plegar o desplegar">▁</button>
+  </div>
+  <div class="body">
+    <div id="termNotice" hidden></div>
+    <div id="termScreen">
+      <div id="termStart">
+        <div class="row">
+          <button class="btn main" id="startResume" hidden>Seguir donde lo dejé</button>
+          <button class="btn main" id="startNew">Nueva conversación</button>
+          <button class="btn" id="startPick">Retomar otra</button>
+        </div>
+        <div id="termHint"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<dialog id="limit" class="glass"><b>Ya hay dos proyectos trabajando</b><br>Para no saturar el ordenador, cierra uno antes de abrir este. Su conversación queda guardada.
+  <div class="row" id="limitList"></div><div class="row"><button class="btn" id="limitCancel">Cancelar</button></div></dialog>
+<dialog id="confirm" class="glass"><span id="confirmText"></span>
+  <div class="row"><button class="btn" id="confirmOk"></button><button class="btn main" id="confirmCancel">Cancelar</button></div></dialog>
+<dialog id="remove" class="glass"><span id="removeText"></span>
+  <div class="row"><button class="btn" id="removeOk">Quitar y cerrar</button><button class="btn" id="removeCancel">Cancelar</button></div></dialog>
+
+<dialog id="setup" class="glass" aria-labelledby="setupTitle">
+  <form id="setupForm" novalidate>
+    <div id="setupPreview" aria-hidden="true">
+      <div id="previewRoom"></div>
+      <div class="sign"><img id="previewLogo" alt="" hidden><div><span id="previewName"></span><span id="previewTagline"></span></div></div>
+    </div>
+    <div class="setup-main">
+      <div class="setup-fields">
+        <h2 id="setupTitle"></h2>
+        <p>Así se verá en la cabecera y en el cartel de la pared. Puedes cambiarlo cuando quieras con 🎨.</p>
+        <div class="setup-names">
+          <label class="field">Nombre<input type="text" id="setupName" maxlength="40" autocomplete="off" placeholder="Estudio Faro"></label>
+          <label class="field">Lema (opcional)<input type="text" id="setupTagline" maxlength="60" autocomplete="off"></label>
+        </div>
+        <fieldset>
+          <legend>Logo</legend>
+          <div class="options">
+            <label id="keepOption"><input type="radio" name="logo" value="keep">El actual</label>
+            <label><input type="radio" name="logo" value="initials">Iniciales</label>
+            <label><input type="radio" name="logo" value="image">Subir imagen</label>
+            <label><input type="radio" name="logo" value="draw">Describirlo</label>
+          </div>
+          <div class="logo-panel" id="logoImage" hidden>
+            <input type="file" id="setupFile" accept="image/png,image/jpeg,image/webp,image/svg+xml" aria-label="Imagen del logo">
+            <span class="status" id="fileStatus" role="status"></span>
+          </div>
+          <div class="logo-panel" id="logoDraw" hidden>
+            <div class="line">
+              <label class="field">¿Cómo lo imaginas?<input type="text" id="drawText" maxlength="300" autocomplete="off" placeholder="Un faro azul con olas"></label>
+              <button type="button" class="btn" id="drawBtn">Dibujar</button>
+            </div>
+            <span class="status" id="drawStatus" role="status"></span>
+            <small>Lo dibuja Claude con tu cuenta y cuenta para tu límite de uso. Solo se envía esta descripción.</small>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Estilo</legend>
+          <div id="setupStyles"></div>
+          <div class="accent-line">
+            <label><input type="checkbox" id="setupOwnAccent">Usar mi propio color de acento</label>
+            <input type="color" id="setupAccent" aria-label="Color de acento" hidden>
+          </div>
+        </fieldset>
+      </div>
+      <div class="setup-actions">
+        <span id="setupError" role="alert"></span>
+        <button type="button" class="btn" id="setupCancel"></button>
+        <button type="submit" class="btn main" id="setupSave"></button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<script type="module" src="/office.js"></script>
+</body>
+</html>
