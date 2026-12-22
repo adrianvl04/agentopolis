@@ -14,7 +14,7 @@ const { createStage } = require('../office/queue/stage');
 
 const REPLIES = {
   'Eres Iris': { reply: 'Apuntado', tasks: [{ title: 'Saludo', detail: 'Añade un saludo', kind: 'cambio', project: 1, newName: '' }], answers: [], resume: [] },
-  Prepara: { plan: 'P', commit: 'feat: saludo' },
+  Prepara: { question: '', plan: 'P', commit: 'feat: saludo' },
   Revisa: { approved: true, comments: 'Bien' }
 };
 // un CLI de mentira: contesta según el principio del prompt y, al ejecutar, crea un fichero
@@ -38,7 +38,7 @@ function setup(t) {
   const sent = [], project = { key: projectKey(cwd), cwd, name: 'app' };
   const queue = createQueue({ data, env: process.env, emit: m => sent.push(m), projects: () => [project], addProject() {}, show: ev => office.apply(ev) });
   t.after(() => queue.close());
-  const until = async ok => { while (!ok(sent.at(-1) || {})) await new Promise(r => setTimeout(r, 20)); return sent.at(-1); };
+  const until = async ok => { const limit = Date.now() + 60000; while (!ok(sent.at(-1) || {})) { assert.ok(Date.now() < limit, 'no ha llegado lo esperado'); await new Promise(r => setTimeout(r, 20)); } return sent.at(-1); };
   return { create: () => createQueue({ data, env: process.env, emit() {}, projects: () => [project], addProject() {}, show() {} }), office, queue, sent, until, project, terms, data, sh };
 }
 const status = m => m.board && m.board.tasks[0] && m.board.tasks[0].status;
@@ -72,10 +72,10 @@ test('de la ventana a la rama: activar, añadir, iniciar e integrar', { timeout:
 
 test('un proyecto que no sirve no se activa y se explica', { timeout: 30000 }, async t => {
   const s = setup(t);
-  fs.rmSync(path.join(s.project.cwd, '.git'), { recursive: true, force: true });
+  s.sh('update-ref', '-d', 'HEAD');
   s.queue.handlers['queue:enable']({ key: s.project.key, on: true });
   await s.until(m => m.type === 'board' && s.sent.some(x => x.type === 'board:error'));
-  assert.match(s.sent.find(x => x.type === 'board:error').text, /no es un repositorio/);
+  assert.match(s.sent.find(x => x.type === 'board:error').text, /ningún commit/);
   assert.deepEqual(s.sent.at(-1).board.enabled, []);
 });
 

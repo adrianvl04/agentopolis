@@ -1,5 +1,5 @@
 // Agentopolis: saca adelante las tareas del tablón, de una en una:
-// copia aislada → plan → ejecución → revisión → rama local.
+// copia aislada → plan → ejecución → revisión → entrega. Las consultas son un solo paso.
 'use strict';
 
 const prompts = require('./prompts');
@@ -11,6 +11,7 @@ const MAX_ROUNDS = 2; // correcciones que puede pedir la revisión
 const MAX_FAILURES = 3; // fallos seguidos que paran la cola
 const MAX_ERROR = 600;
 const MAX_REPORT = 4000;
+const MAX_QUESTIONS = 2; // las que puede hacer quien planifica antes de tener que decidir
 
 class Stopped extends Error {}
 
@@ -20,7 +21,7 @@ class Stopped extends Error {}
  * @param {(change: (board: object) => object) => void} deps.setBoard guarda el tablón y avisa a la ventana
  * @param {(job: { cli: string, kind: string, prompt: string, schema?: object, cwd: string | null, task: object, phase: string })
  *   => { done: Promise<object>, kill: () => void } | null} deps.launch null si ese CLI no está instalado
- * @param {object} deps.workspace copias aisladas (workspace.js)
+ * @param {object} deps.workspace copias aisladas (copies.js)
  * @param {(task: object) => void} [deps.onStart] empieza una tarea
  * @param {(name: string) => Promise<{ key: string, cwd: string, name: string } | null>} deps.newProject null si falta elegir carpeta
  */
@@ -45,20 +46,44 @@ function createRunner({ getBoard, setBoard, launch, workspace, newProject, onSta
     });
   }
 
+  /** Quien solo mira: con git le basta leer; en otras carpetas necesita ejecutar algo para abrir un Word, y va en otra copia. */
+  const toRead = async (id, mode) => (mode === 'folder' ? { kind: 'write', cwd: await workspace.reader(id) } : { kind: 'read', cwd: workspace.dirOf(id) });
+
+  async function consult(own) {
+    patch(own.id, { status: 'consultando' });
+    const t = task(own.id);
+    const { mode } = await workspace.prepare(own.id, t.project.cwd, t.title);
+    checkStopped(own);
+    const r = await ask(own, 'build', { kind: 'write', prompt: prompts.consult(t.text, mode), cwd: workspace.dirOf(own.id), phase: 'Consultar' });
+    patch(own.id, { status: 'respondida', summary: r.text.slice(0, MAX_REPORT), by: { build: r.by } });
+    await workspace.remove(own.id).catch(err => console.error(`No se puede borrar la copia ${own.id}: ${err.message}`));
+  }
+
+  /** @returns {Promise<boolean>} false si antes hay que preguntar algo al usuario */
   async function makePlan(own) {
     patch(own.id, { status: 'planificando' });
     const t = task(own.id);
     const place = await workspace.prepare(own.id, t.project.cwd, t.title);
     checkStopped(own);
-    const { data, by } = await ask(own, 'think', { kind: 'read', schema: prompts.SCHEMAS.plan, prompt: prompts.plan(t.text), cwd: workspace.dirOf(own.id), phase: 'Planificar' });
+    const asked = t.asked || 0, canAsk = asked < MAX_QUESTIONS;
+    const { data, by } = await ask(own, 'think', { ...(await toRead(own.id, place.mode)), schema: prompts.SCHEMAS.plan, prompt: prompts.plan(t.text, { mode: place.mode, canAsk }), phase: 'Planificar' });
+    const question = String(data.question || '').trim();
+    if (question && canAsk) {
+      patch(own.id, { asked: asked + 1 });
+      setBoard(b => askUser(b, own.id, question));
+      await workspace.remove(own.id);
+      return false;
+    }
+    if (!String(data.plan || '').trim()) throw new Error('El CLI no ha dado ningún plan.');
     const commit = String(data.commit || '').split('\n')[0].trim().slice(0, 100) || `chore: ${t.title}`;
     patch(own.id, { ...place, plan: String(data.plan), commit, step: 'build', round: 0, comments: null, by: { think: by } });
+    return true;
   }
 
   async function doBuild(own) {
     patch(own.id, { status: 'ejecutando' });
     const t = task(own.id);
-    const r = await ask(own, 'build', { kind: 'write', prompt: prompts.build(t.text, t.plan, t.comments), cwd: workspace.dirOf(own.id), phase: t.round ? 'Corregir' : 'Ejecutar' });
+    const r = await ask(own, 'build', { kind: 'write', prompt: prompts.build(t.text, t.plan, t.comments, t.mode), cwd: workspace.dirOf(own.id), phase: t.round ? 'Corregir' : 'Ejecutar' });
     patch(own.id, { step: 'review', summary: r.text.slice(0, MAX_REPORT), by: { ...t.by, build: r.by } });
   }
 
@@ -67,7 +92,7 @@ function createRunner({ getBoard, setBoard, launch, workspace, newProject, onSta
     const t = task(own.id);
     if (!changes.files.length || !getBoard().roles.review.length) { patch(own.id, { verdict: null }); return true; }
     patch(own.id, { status: 'revisando' });
-    const { data, by } = await ask(own, 'review', { kind: 'read', schema: prompts.SCHEMAS.review, prompt: prompts.review(t.text, t.plan, changes), cwd: workspace.dirOf(own.id), phase: 'Revisar' });
+    const { data, by } = await ask(own, 'review', { ...(await toRead(own.id, t.mode)), schema: prompts.SCHEMAS.review, prompt: prompts.review(t.text, t.plan, changes, t.mode), phase: 'Revisar' });
     const verdict = { approved: data.approved === true, comments: String(data.comments || '').slice(0, MAX_REPORT) };
     const finished = verdict.approved || t.round >= MAX_ROUNDS;
     patch(own.id, { verdict, by: { ...t.by, review: by }, ...(finished ? {} : { step: 'build', round: t.round + 1, comments: verdict.comments }) });
@@ -91,7 +116,8 @@ function createRunner({ getBoard, setBoard, launch, workspace, newProject, onSta
 
   async function work(own) {
     if (!(await hasPlace(own))) return;
-    if (!task(own.id).plan || !workspace.exists(own.id)) await makePlan(own);
+    if (task(own.id).kind === 'consulta') { await consult(own); return; }
+    if ((!task(own.id).plan || !workspace.exists(own.id)) && !(await makePlan(own))) return;
     let changes, finished = false;
     while (!finished) {
       if (task(own.id).step === 'build') await doBuild(own);
@@ -100,9 +126,9 @@ function createRunner({ getBoard, setBoard, launch, workspace, newProject, onSta
       finished = await doReview(own, changes);
     }
     const { project, branch } = task(own.id);
-    const { files, sensitive } = changes;
+    const { files, sensitive, changes: detail = null } = changes;
     const tip = files.length ? await workspace.deliver(own.id, project.cwd, branch) : await workspace.remove(own.id).then(() => null);
-    patch(own.id, { status: 'lista', files, sensitive, tip, branch: files.length ? branch : null });
+    patch(own.id, { status: 'lista', files, sensitive, detail, tip, branch: files.length ? branch : null });
   }
 
   function pause(text = null) {
@@ -145,6 +171,7 @@ function createRunner({ getBoard, setBoard, launch, workspace, newProject, onSta
   }
 
   return {
+    /** @returns {Promise<void>} */
     start() { running = true; notice = null; failures = 0; exhausted = {}; refresh(); return loop(); },
     pause: () => pause(),
     /** Interrumpe la tarea en marcha; lo que lleve hecho se conserva en su copia. */

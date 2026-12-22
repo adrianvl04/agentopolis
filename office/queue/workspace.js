@@ -60,6 +60,9 @@ async function identityProblem(cwd) {
   return ok ? null : 'Git no sabe quién eres. Configura user.name y user.email.';
 }
 
+/** Los que otros programas ejecutan solos. */
+const sensitive = files => files.filter(f => SELF_RUNNING.test(f));
+
 /** @param {string} root carpeta donde viven las copias, una por tarea */
 function createWorkspace(root) {
   const home = id => {
@@ -79,6 +82,24 @@ function createWorkspace(root) {
     return git(dir, [...UNTRUSTED, ...args]);
   }
 
+  /** Carpeta vacía para una copia nueva. @returns {Promise<string>} */
+  async function empty(id) {
+    await remove(id);
+    fs.mkdirSync(dirOf(id), { recursive: true });
+    return dirOf(id);
+  }
+
+  /** Convierte en repositorio una copia de una carpeta sin git, para poder ver qué cambia. @returns {Promise<string>} su primer commit */
+  async function adopt(id) {
+    const dir = dirOf(id);
+    await git(dir, [...UNTRUSTED, 'init', '-q', '-b', 'trabajo']);
+    for (const [k, v] of [['user.name', 'Oficina'], ['user.email', 'oficina@localhost'], ['core.autocrlf', 'false'], ['core.safecrlf', 'false']]) await git(dir, ['config', k, v]);
+    fs.copyFileSync(path.join(dir, '.git', 'config'), configCopy(id));
+    await inCopy(id, ['add', '-A']);
+    await inCopy(id, ['commit', '-q', '--allow-empty', '-m', 'copia']);
+    return (await inCopy(id, ['rev-parse', 'HEAD'])).trim();
+  }
+
   async function prepare(id, projectDir, title) {
     await remove(id);
     fs.mkdirSync(home(id), { recursive: true });
@@ -90,7 +111,7 @@ function createWorkspace(root) {
     await git(dir, ['remote', 'remove', 'origin']); // sin remoto no hay adónde subir nada
     for (const key of ['user.name', 'user.email']) await git(dir, ['config', key, await line(projectDir, ['config', key])]);
     fs.copyFileSync(path.join(dir, '.git', 'config'), configCopy(id));
-    return { base, branch };
+    return { base, branch, mode: 'git' };
   }
 
   /** Guarda en un commit lo que haya hecho el agente y devuelve el conjunto de cambios. */
@@ -102,7 +123,7 @@ function createWorkspace(root) {
     const range = [base, 'HEAD'];
     const files = (await inCopy(id, ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', ...range])).split('\0').filter(Boolean);
     const diff = await inCopy(id, ['diff', '--no-ext-diff', '--no-textconv', ...range]);
-    return { files, diff, sensitive: files.filter(f => SELF_RUNNING.test(f)) };
+    return { files, diff, sensitive: sensitive(files) };
   }
 
   /** Lleva la rama al proyecto. No cambia de rama ni toca ningún fichero. @returns {Promise<string>} el commit entregado */
@@ -114,7 +135,7 @@ function createWorkspace(root) {
     return tip;
   }
 
-  return { dirOf, exists: id => fs.existsSync(path.join(dirOf(id), '.git')) && fs.existsSync(configCopy(id)), prepare, snapshot, deliver, remove };
+  return { homeOf: home, dirOf, empty, adopt, sensitive, exists: id => fs.existsSync(path.join(dirOf(id), '.git')) && fs.existsSync(configCopy(id)), prepare, snapshot, deliver, remove };
 }
 
 // ---------- decisiones del usuario sobre una rama ya entregada ----------

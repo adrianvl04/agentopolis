@@ -9,8 +9,8 @@ const MAX_TEXT = 8000;
 const MAX_TASKS = 200;
 const MAX_CHAT = 100;
 const ROLES = ['think', 'build', 'review'];
-const WORKING = new Set(['planificando', 'ejecutando', 'revisando']);
-const STATUSES = new Set([...WORKING, 'pendiente', 'necesita-respuesta', 'lista', 'fallida', 'interrumpida', 'integrada', 'subida']);
+const WORKING = new Set(['planificando', 'ejecutando', 'revisando', 'consultando']);
+const STATUSES = new Set([...WORKING, 'pendiente', 'necesita-respuesta', 'lista', 'fallida', 'interrumpida', 'integrada', 'subida', 'respondida', 'guardada', 'deshecha']);
 const DEFAULT_ROLES = { think: ['claude'], build: ['claude'], review: ['claude'] };
 
 const newId = () => randomBytes(4).toString('hex');

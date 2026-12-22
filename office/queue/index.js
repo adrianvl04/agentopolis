@@ -11,6 +11,8 @@ const { projectKey } = require('../projects');
 const { isLocalDir } = require('../pipe');
 const boards = require('./board');
 const git = require('./workspace');
+const { createCopies, problemWith } = require('./copies');
+const { execFile } = require('child_process');
 const { runCli, killLeftover } = require('./cli');
 const { createRunner } = require('./runner');
 const { createStage } = require('./stage');
@@ -57,7 +59,7 @@ function load(file) {
  */
 function createQueue({ data, env, emit, projects, addProject, show }) {
   const file = path.join(data, 'tasks.json'), work = path.join(data, 'work');
-  const workspace = git.createWorkspace(work);
+  const workspace = createCopies(work, path.join(data, 'backups'));
   const stage = createStage(show, work);
   const busy = new Set(); // tareas con una decisión del usuario en curso
   const { saved, damaged } = load(file);
@@ -144,6 +146,7 @@ function createQueue({ data, env, emit, projects, addProject, show }) {
     } finally { busy.delete(id); }
   }
   const ready = task => task.status === 'lista' && !!task.branch;
+  const savable = task => task.status === 'lista' && task.mode === 'folder' && (task.files || []).length > 0;
 
   const integrate = id => decide(id, async task => {
     if (!ready(task)) return;
@@ -156,11 +159,28 @@ function createQueue({ data, env, emit, projects, addProject, show }) {
     setBoard(b => boards.updateTask(b, id, { status: 'subida', url }));
     if (url) emit({ type: 'board:open', url });
   });
+  const save = id => decide(id, async task => {
+    if (!savable(task)) return;
+    const other = await workspace.save(id, task.project.cwd, task.files);
+    if (!other) { setBoard(b => boards.updateTask(b, id, { status: 'guardada' })); return; }
+    setBoard(b => boards.updateTask(b, id, { files: other.files, detail: other.changes, sensitive: other.sensitive }));
+    fail('Los ficheros de la copia han cambiado desde la revisión. Mira la lista nueva y vuelve a pulsar Guardar.', id);
+  });
+  const undo = id => decide(id, async task => {
+    if (task.status !== 'guardada') return;
+    await workspace.undo(id);
+    setBoard(b => boards.updateTask(b, id, { status: 'deshecha' }));
+  });
+  const openCopy = id => decide(id, async task => {
+    if (!savable(task) || !workspace.exists(id)) throw new git.WorkspaceError('La copia de trabajo ya no existe.');
+    execFile('explorer.exe', [workspace.dirOf(id)], () => {}); // devuelve 1 aunque vaya bien
+  });
   const remove = id => decide(id, async task => {
     await settled;
     const gone = !ready(task) || await git.discard(task.project.cwd, task.branch, task.tip);
     setBoard(b => boards.removeTask(b, id)); // antes de esperar al disco, para que la cola no la coja
     await workspace.remove(id);
+    await workspace.forget(id);
     if (!gone) fail(`La rama ${task.branch} tiene commits posteriores a los del agente, así que se conserva en el proyecto.`);
   });
 
@@ -175,7 +195,7 @@ function createQueue({ data, env, emit, projects, addProject, show }) {
   async function enable({ key, on }) {
     const p = projects().find(x => x.key === key);
     if (!p) { fail('Ese proyecto ya no está en la oficina. Añádelo con «+ Proyecto».'); return; }
-    const problem = on ? await git.problemWith(p.cwd) : null;
+    const problem = on ? await problemWith(p.cwd) : null;
     if (problem) { fail(`${p.name}: ${problem}`); publish(); return; }
     change(b => boards.setEnabled(b, key, !!on));
   }
@@ -208,6 +228,9 @@ function createQueue({ data, env, emit, projects, addProject, show }) {
       'task:retry': m => change(b => boards.retryTask(b, m.id)),
       'task:integrate': m => integrate(m.id),
       'task:push': m => push(m.id),
+      'task:save': m => save(m.id),
+      'task:undo': m => undo(m.id),
+      'task:open': m => openCopy(m.id),
       'task:remove': m => remove(m.id),
       'queue:start': () => run(settled.then(() => runner.start())),
       'queue:pause': () => runner.pause(),

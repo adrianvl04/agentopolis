@@ -14,7 +14,7 @@ const REPLIES = {
 };
 
 // replies: por fase, una respuesta, una lista (una por llamada) o una función
-function setup({ replies = {}, tasks = ['Añade un saludo'], roles, files = ['a.js'], newProject = async () => null, installed = ['claude', 'codex'] } = {}) {
+function setup({ replies = {}, tasks = ['Añade un saludo'], roles, files = ['a.js'], mode = 'git', newProject = async () => null, installed = ['claude', 'codex'] } = {}) {
   let board = tasks.reduce((acc, t) => b.addTask(acc, t, { project: PROJECT }), b.createBoard({ roles, enabled: [PROJECT.key, 'web'] }));
   const calls = [], copies = new Set(), delivered = [];
   const all = { ...REPLIES, ...replies };
@@ -23,10 +23,10 @@ function setup({ replies = {}, tasks = ['Añade un saludo'], roles, files = ['a.
     setBoard: change => { board = change(board); },
     newProject,
     workspace: {
-      dirOf: id => `W:\\${id}`, exists: id => copies.has(id),
-      prepare: async id => { copies.add(id); return { base: 'b', branch: `oficina/${id}` }; },
+      dirOf: id => `W:\\${id}`, reader: async id => `W:\\${id}-lectura`, exists: id => copies.has(id),
+      prepare: async id => { copies.add(id); return mode === 'folder' ? { base: 'b', branch: null, mode } : { base: 'b', branch: `oficina/${id}`, mode }; },
       snapshot: async () => ({ files, diff: 'diff', sensitive: [] }),
-      deliver: async id => { delivered.push(id); copies.delete(id); return 'tip'; },
+      deliver: async (id, _cwd, branch) => { delivered.push(id); if (!branch) return null; copies.delete(id); return 'tip'; },
       remove: async id => { copies.delete(id); }
     },
     launch: job => {
@@ -170,4 +170,39 @@ test('en un proyecto desactivado no se trabaja aunque la tarea ya estuviera asig
   await s.runner.start();
   assert.equal(s.calls.length, 0);
   assert.deepEqual([s.task().status, s.task().needs], ['necesita-respuesta', 'enable']);
+});
+
+test('una consulta la contesta un solo agente y no entrega nada', async () => {
+  const s = setup({ replies: { Consultar: ok(null) } });
+  s.set(b.updateTask(s.board(), s.task().id, { kind: 'consulta' }));
+  await s.runner.start();
+  assert.deepEqual(s.phases(), ['Consultar']);
+  assert.deepEqual([s.task().status, s.task().summary, s.delivered.length, s.copies.size], ['respondida', 'Hecho', 0, 0]);
+});
+
+test('si quien planifica pregunta, la cola sigue con la siguiente y después continúa', async () => {
+  const s = setup({ tasks: ['uno', 'dos'], replies: { Planificar: [ok({ question: '¿Qué color?', plan: '', commit: '' }), REPLIES.Planificar, REPLIES.Planificar] } });
+  await s.runner.start();
+  assert.deepEqual(s.board().tasks.map(t => t.status), ['necesita-respuesta', 'lista']);
+  assert.equal(s.copies.size, 0);
+  s.set(b.answerTask(s.board(), s.task().id, 'Azul'));
+  await s.runner.wake();
+  assert.equal(s.task().status, 'lista');
+  assert.match(s.calls.findLast(c => c.phase === 'Planificar').prompt, /¿Qué color\?[\s\S]*Azul/);
+});
+
+test('las preguntas de un plan tienen un máximo', async t => {
+  t.mock.method(console, 'error', () => {});
+  const s = setup({ replies: { Planificar: ok({ question: '¿Y ahora?', plan: '', commit: '' }) } });
+  await s.runner.start();
+  for (let i = 0; i < 2; i++) { s.set(b.answerTask(s.board(), s.task().id, 'eso')); await s.runner.wake(); }
+  assert.equal(s.task().status, 'fallida');
+});
+
+test('sin git, quien solo mira va en otra copia y el resultado espera a que se guarde', async () => {
+  const s = setup({ mode: 'folder' });
+  await s.runner.start();
+  const at = phase => { const c = s.calls.find(x => x.phase === phase); return [c.kind, c.cwd.endsWith('-lectura')]; };
+  assert.deepEqual([at('Planificar'), at('Ejecutar'), at('Revisar')], [['write', true], ['write', false], ['write', true]]);
+  assert.deepEqual([s.task().status, s.task().branch, s.task().mode, s.copies.size], ['lista', null, 'folder', 1]);
 });
