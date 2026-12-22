@@ -9,6 +9,8 @@ const { execFileSync } = require('child_process');
 const { createQueue } = require('../office/queue');
 const { projectKey } = require('../office/projects');
 const providers = require('../office/providers');
+const { createState } = require('../office/state');
+const { createStage } = require('../office/queue/stage');
 
 const REPLIES = {
   Decide: { question: '', tasks: [{ title: 'Saludo', detail: '', project: 1, newName: '' }] },
@@ -32,11 +34,12 @@ function setup(t) {
   t.mock.method(claude, 'findBinary', () => process.execPath);
   t.mock.method(claude, 'headless', () => ['-e', FAKE]);
   t.mock.method(claude, 'parseResult', out => { const r = JSON.parse(out); terms.push(r.term); return { ok: true, text: 'Hecho', data: r.data, limited: false }; });
+  const office = createState({ saved: null, getTeams: () => [], getAgentConfig: () => ({ names: {}, pool: ['Pol', 'Lia', 'Nora'] }) });
   const sent = [], project = { key: projectKey(cwd), cwd, name: 'app' };
-  const queue = createQueue({ data, env: process.env, emit: m => sent.push(m), projects: () => [project], addProject() {} });
+  const queue = createQueue({ data, env: process.env, emit: m => sent.push(m), projects: () => [project], addProject() {}, show: ev => office.apply(ev) });
   t.after(() => queue.close());
   const until = async ok => { while (!ok(sent.at(-1) || {})) await new Promise(r => setTimeout(r, 20)); return sent.at(-1); };
-  return { create: () => createQueue({ data, env: process.env, emit() {}, projects: () => [project], addProject() {} }), queue, sent, until, project, terms, data, sh };
+  return { create: () => createQueue({ data, env: process.env, emit() {}, projects: () => [project], addProject() {}, show() {} }), office, queue, sent, until, project, terms, data, sh };
 }
 const status = m => m.board && m.board.tasks[0] && m.board.tasks[0].status;
 
@@ -52,13 +55,12 @@ test('de la ventana a la rama: activar, añadir, iniciar e integrar', { timeout:
   assert.deepEqual(task.files, ['hola.txt']);
   assert.equal(s.sh('show', `${task.branch}:hola.txt`), 'hola');
 
-  // sus eventos se ven en el proyecto real, en una sala por tarea; los de otras sesiones no cambian
-  const ev = { hook_event_name: 'UserPromptSubmit', session_id: 'x', cwd: 'C:\\copia', term: s.terms.at(-1), prompt: 'largo' };
-  const seen = s.queue.adapt(ev);
-  assert.deepEqual([seen.session_id, seen.cwd, seen.board, seen.prompt], [`tablon-${task.id}`, s.project.cwd, true, 'Revisar: Saludo']);
-  assert.equal(s.queue.adapt(ev), null);
-  const other = { ...ev, term: 'otra' };
-  assert.equal(s.queue.adapt(other), other);
+  // cada fase ha sido un agente en General, y ninguno sigue trabajando
+  assert.deepEqual(Object.keys(s.office.state.rooms), ['general']);
+  const agents = Object.values(s.office.state.rooms.general.agents);
+  assert.deepEqual(agents.map(a => a.type).filter(x => x !== 'Clasificar'), ['Planifica', 'Ejecuta', 'Revisa']);
+  assert.ok(agents.every(a => a.status === 'terminado'));
+  assert.equal(s.office.state.rooms.general.iris.status, 'esperando');
 
   h['task:integrate']({ id: task.id });
   await s.until(m => status(m) === 'integrada');
@@ -95,4 +97,27 @@ test('un CLI que sobrevivió a la oficina se cierra; otro proceso con ese númer
   const closed = new Promise(r => child.on('exit', r));
   await killLeftover({ pid: child.pid, at });
   await closed;
+});
+
+test('en General las herramientas se le apuntan al agente, no a Iris, y las conversaciones no cambian', () => {
+  const office = createState({ saved: null, getTeams: () => [], getAgentConfig: () => ({ names: {}, pool: ['Pol', 'Lia', 'Nora'] }) });
+  const stage = createStage(ev => office.apply(ev), 'C:\\datos\\work');
+  const hook = (hook_event_name, extra = {}) => { const ev = stage.adapt({ hook_event_name, session_id: 's9', cwd: 'C:\\datos\\work\\a\\repo', term: 't1', ...extra }); if (ev) office.apply(ev); return ev; };
+  stage.task('Saludo');
+  stage.enter('t1', { phase: 'Ejecutar', title: 'Saludo' });
+  const room = office.state.rooms.general;
+  assert.equal(hook('UserPromptSubmit', { prompt: 'x' }), null);
+  hook('PreToolUse', { tool_name: 'Edit' });
+  hook('PreToolUse', { tool_name: 'Agent', tool_use_id: 'sub', tool_input: { subagent_type: 'Explore', description: 'Buscar', run_in_background: true } });
+  assert.deepEqual([room.agents.t1.tools, room.iris.tools, room.agents.sub.owner], [1, 0, 't1']);
+  stage.think();
+  stage.leave('t1', false);
+  assert.deepEqual([room.agents.t1.status, room.agents.sub.status, room.iris.status], ['fallido', 'terminado', 'pensando']);
+  stage.rest();
+  assert.equal(room.iris.status, 'esperando');
+  assert.equal(hook('PreToolUse', { tool_name: 'Read' }), null); // aviso que llega tarde
+  assert.equal(stage.adapt({ session_id: 'general', term: 'otra' }), null);
+  assert.equal(stage.adapt({ session_id: 'z', cwd: 'c:/datos/work/b' }), null);
+  const mine = { hook_event_name: 'Stop', session_id: 'z', cwd: 'C:\\dev' };
+  assert.equal(stage.adapt(mine), mine);
 });

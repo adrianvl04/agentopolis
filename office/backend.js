@@ -91,7 +91,7 @@ function pinProject(dir) {
 }
 
 // ---------- tablón (parado hasta que el usuario pulsa Iniciar) ----------
-const queue = createQueue({ data: DATA, env: process.env, emit, projects, addProject: pinProject });
+const queue = createQueue({ data: DATA, env: process.env, emit, projects, addProject: pinProject, show: ev => showEvent(ev) });
 
 // ---------- mensajes de la ventana ----------
 function addProject(dir) {
@@ -175,6 +175,10 @@ function onHookEvent(raw) {
   const ev = queue.adapt(raw);
   if (!ev) return;
   terminals.onEvent(ev);
+  showEvent(ev);
+}
+/** Aplica un evento a su sala y avisa a la página. */
+function showEvent(ev) {
   const room = office.apply(ev);
   if (!room) return;
   emit({ type: 'room', room });

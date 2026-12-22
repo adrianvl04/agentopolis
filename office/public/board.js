@@ -1,8 +1,8 @@
-// Ventana «Tablón»: tareas que los agentes hacen solos. Todo texto se pinta con textContent, nunca como HTML.
+// Las tareas de la ventana «General», que los agentes hacen solos. Todo texto se pinta con textContent, nunca como HTML.
 import { on, openLink, pickQueueFolder, send } from './bridge.js';
 
 const $ = s => document.querySelector(s);
-const dialog = $('#board'), list = $('#boardList'), errorBox = $('#boardError');
+const settings = $('#boardSettings'), list = $('#boardList');
 
 const STATUS = {
   pendiente: ['En cola', 'wait'], clasificando: ['Iris la está leyendo', 'run'], planificando: ['Planificando', 'run'],
@@ -39,7 +39,10 @@ function confirmButton(text, sure, action) {
   b.onblur = () => { delete b.dataset.sure; b.textContent = text; b.classList.remove('danger'); };
   return b;
 }
-const say = text => { errorBox.textContent = text; errorBox.hidden = !text; };
+// el error se enseña donde está mirando el usuario
+function say(text) {
+  for (const [box, on] of [[$('#settingsError'), settings.open], [$('#boardError'), !settings.open]]) { box.textContent = on ? text : ''; box.hidden = !on || !text; }
+}
 const cliLabel = id => (state.clis.find(c => c.id === id) || { label: id }).label;
 
 // ---------------------------------------------------------------- tareas
@@ -109,7 +112,7 @@ function renderList() {
     const sign = JSON.stringify({ ...t, proc: null }), old = cards.get(t.id);
     if (!old || old.sign !== sign) cards.set(t.id, { el: card(t), sign });
   }
-  const wanted = tasks.length ? tasks.map(t => cards.get(t.id).el) : [h('p', { className: 'empty', textContent: 'Todavía no hay tareas. Escribe la primera arriba.' })];
+  const wanted = tasks.length ? tasks.map(t => cards.get(t.id).el) : [h('p', { className: 'empty', textContent: 'Todavía no hay tareas. Escribe la primera abajo.' })];
   if (wanted.length !== list.children.length || wanted.some((el, i) => list.children[i] !== el)) list.replaceChildren(...wanted);
 }
 
@@ -128,8 +131,8 @@ function renderQueue() {
   const badge = $('#boardBadge');
   badge.textContent = waiting || '';
   badge.hidden = !waiting;
-  $('#openBoard').classList.toggle('on', !!current);
-  $('#openBoard').title = notice || (waiting ? `${waiting} ${waiting === 1 ? 'tarea te espera' : 'tareas te esperan'}` : 'Tareas que los agentes hacen solos');
+  $('#openBoard .dot').classList.toggle('live', !!current);
+  $('#openBoard').title = notice || (waiting ? `${waiting} ${waiting === 1 ? 'tarea te espera' : 'tareas te esperan'}` : 'Habla con Iris y mira a los agentes hacer tus tareas');
 }
 function resets() {
   const times = Object.values(state.status.exhausted).filter(Boolean);
@@ -178,9 +181,8 @@ function renderSettings() {
 function render() {
   if (!state) return;
   renderQueue();
-  if (!dialog.open) return;
   renderList();
-  renderSettings();
+  if (settings.open) renderSettings();
 }
 
 on('board', m => { state = m; render(); });
@@ -191,14 +193,8 @@ on('board:error', m => {
 });
 on('board:open', m => openLink(m.url));
 
-$('#openBoard').onclick = () => {
-  dialog.showModal();
-  render();
-  // sin proyectos activados no hay nada que hacer: se enseña dónde se activan
-  if (state && !state.board.enabled.length) $('#boardSettings').open = true;
-  $('#boardText').focus();
-};
-$('#boardClose').onclick = () => dialog.close();
+$('#boardOptions').onclick = () => { settings.showModal(); say(''); render(); };
+$('#boardClose').onclick = () => settings.close();
 $('#boardStart').onclick = () => { say(''); send('queue:start'); };
 $('#boardPause').onclick = () => send('queue:pause');
 $('#boardStop').onclick = () => send('queue:stop');

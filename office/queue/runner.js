@@ -25,9 +25,10 @@ const validPart = t => !!t && Number.isInteger(t.project) && typeof t.title === 
  *   => { done: Promise<object>, kill: () => void } | null} deps.launch null si ese CLI no está instalado
  * @param {object} deps.workspace copias aisladas (workspace.js)
  * @param {() => { name: string, cwd: string, key: string, about: string }[]} deps.projects los activados
+ * @param {(task: object) => void} [deps.onStart] empieza una tarea
  * @param {(name: string) => Promise<{ key: string, cwd: string, name: string } | null>} deps.newProject null si falta elegir carpeta
  */
-function createRunner({ getBoard, setBoard, launch, workspace, projects, newProject }) {
+function createRunner({ getBoard, setBoard, launch, workspace, projects, newProject, onStart = () => {} }) {
   let running = false, looping = false, failures = 0, notice = null;
   let current = null; // { id, stopped, kill }
   let exhausted = {}; // CLI que ha llegado a su límite -> cuándo se renueva, si se sabe
@@ -162,6 +163,7 @@ function createRunner({ getBoard, setBoard, launch, workspace, projects, newProj
     if (!task(id)) return;
     const own = { id, stopped: false, kill: null };
     current = own;
+    onStart(task(id));
     try {
       await (task(id).project ? work(own) : classify(own));
       failures = 0;

@@ -14,11 +14,13 @@ const folderName = cwd => path.basename(cwd) || cwd; // en la raíz de una unida
 // Con la app cerrada no llegan eventos: lo que estaba "en marcha" al guardar ya no es fiable.
 function settle(saved) {
   const rooms = saved && typeof saved.rooms === 'object' && saved.rooms ? saved.rooms : {};
-  return { rooms: Object.fromEntries(Object.entries(rooms).map(([id, r]) => [id, {
+  // las tareas del tablón tuvieron una sala cada una; ahora comparten la de la ventana General
+  const kept = Object.entries(rooms).filter(([id]) => !id.startsWith('tablon-'));
+  return { rooms: Object.fromEntries(kept.map(([id, r]) => [id, {
     ...r,
     closed: true,
     term: null,
-    iris: { ...r.iris, status: 'fuera', lastTool: '' },
+    iris: { ...r.iris, status: r.board ? 'esperando' : 'fuera', lastTool: '' },
     agents: Object.fromEntries(Object.entries(r.agents || {}).map(([k, a]) => [k,
       a.status === 'trabajando' ? { ...a, status: 'terminado', endedAt: r.lastAt } : a]))
   }])) };
@@ -61,7 +63,7 @@ function createState({ saved, getTeams, getAgentConfig }) {
       room = state.rooms[id] = {
         id,
         provider: ev.provider || 'claude',
-        project: ev.cwd ? folderName(ev.cwd) : 'proyecto',
+        project: ev.board ? 'General' : ev.cwd ? folderName(ev.cwd) : 'proyecto',
         cwd: ev.cwd || '',
         startedAt: Date.now(),
         lastAt: Date.now(),
@@ -77,7 +79,7 @@ function createState({ saved, getTeams, getAgentConfig }) {
     room.lastAt = Date.now();
     room.closed = false;
     if (room.iris.status === 'fuera') room.iris.status = 'esperando'; // sesión retomada
-    if (ev.board) room.board = true; // tarea del tablón
+    if (ev.board) room.board = true; // la ventana General
     if (ev.term) room.term = ev.term; // sesión lanzada desde la terminal de la oficina
     room.provider = ev.provider || room.provider || 'claude'; // salas guardadas antes de haber proveedores
     return room;
@@ -182,7 +184,8 @@ function createState({ saved, getTeams, getAgentConfig }) {
             turn: room.turn,
             startedAt: Date.now(),
             tools: 0, lastTool: '', agentId: null,
-            background: !!input.run_in_background
+            background: !!input.run_in_background,
+            owner: ev.owner || null // el agente del tablón que lo ha pedido
           };
           room.agents[id] = a;
           pruneAgents(room);
@@ -242,6 +245,26 @@ function createState({ saved, getTeams, getAgentConfig }) {
         room.iris.status = 'fuera';
         for (const a of Object.values(room.agents)) if (a.status === 'trabajando') finishAgent(room, a, true);
         log(room, 'Sesión cerrada');
+        break;
+
+      // ---------- solo de la propia aplicación (queue/stage.js); la tubería no los admite ----------
+      case 'TaskStart':
+        room.turn += 1;
+        log(room, `Empieza: ${ev.prompt}`);
+        break;
+
+      case 'IrisThink':
+        room.iris.status = 'pensando';
+        break;
+
+      case 'IrisRest':
+        room.iris.status = Object.values(room.agents).some(a => a.status === 'trabajando') ? 'repartiendo' : 'esperando';
+        break;
+
+      case 'WorkerEnd':
+        finishAgent(room, fromSub, ev.ok);
+        for (const a of Object.values(room.agents)) if (a.owner === ev.agent_id) finishAgent(room, a, true);
+        if (room.iris.status !== 'pensando') room.iris.status = 'esperando';
         break;
 
       default:

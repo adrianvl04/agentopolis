@@ -175,7 +175,7 @@ function confirmLoss(text, label, action) {
 $('#confirmCancel').onclick = () => $('#confirm').close();
 on('term:confirm', m => confirmLoss(`${nameOf(m.key)} está trabajando o tiene algo sin enviar. Si lo cierras, se interrumpe.`, 'Cerrar igualmente',
   () => send('term:close', { key: m.key, force: true })));
-on('quit:confirm', m => confirmLoss(`Todavía hay trabajo en marcha o algo sin enviar en: ${[...m.keys.map(nameOf), ...(m.board ? ['Tablón'] : [])].join(', ')}. Si sales, se interrumpe.`, 'Salir igualmente', quitApp));
+on('quit:confirm', m => confirmLoss(`Todavía hay trabajo en marcha o algo sin enviar en: ${[...m.keys.map(nameOf), ...(m.board ? ['General'] : [])].join(', ')}. Si sales, se interrumpe.`, 'Salir igualmente', quitApp));
 // minimizada no se ve ningún proyecto: así el que esté en reposo también puede cerrarse por ahorro
 document.addEventListener('visibilitychange', () => send('term:show', { key: document.hidden || !project ? null : project.key }));
 

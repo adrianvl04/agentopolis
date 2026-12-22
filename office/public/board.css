@@ -1,28 +1,25 @@
-/* Ventana «Tablón» (board.js) */
-#openBoard { flex: none; border-style: solid; color: var(--text); }
+/* Ventana «General»: las tareas (board.js) y la conversación con Iris */
+#openBoard { flex: none; color: var(--text); }
 #boardBadge { margin-left: 7px; padding: 0 6px; border-radius: 999px; background: var(--accent); color: #101014; font-weight: 800; font-size: 11.5px; }
+body.general:not(.right-rail) { --right-w: clamp(300px, 27vw, 400px); }
 
-#board { width: min(820px, calc(100vw - 32px)); max-width: none; height: min(760px, calc(100vh - 32px)); padding: 0; overflow: hidden;
-  background: linear-gradient(var(--glass), var(--glass)), #101014; }
-#board[open] { display: flex; flex-direction: column; }
-#board > header { position: static; height: auto; display: flex; align-items: center; gap: 8px; padding: 18px 22px 12px; }
-#board h2 { font: 700 24px/1.1 var(--display-font); margin: 0; }
-#boardState { flex: 1; color: var(--muted); font-size: 13px; }
-#boardNotice, #boardError { margin: 0 22px 10px; padding: 9px 12px; border-radius: 9px; font-size: 13px; background: rgba(0,0,0,.28); color: var(--amber); }
-#boardError { color: var(--red); overflow-wrap: anywhere; }
-#board textarea { width: 100%; resize: vertical; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: rgba(0,0,0,.28); color: var(--text); font: 500 14px/1.4 var(--font); }
-#board textarea::placeholder { color: var(--muted); opacity: .75; }
-#board :is(textarea, .btn, summary, input):focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-#boardForm { display: flex; gap: 8px; align-items: end; padding: 0 22px 14px; border-bottom: 1px solid var(--line); }
-#boardForm .btn { padding: 9px 16px; }
-.board-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 22px 22px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.2) transparent; }
+:is(#boardPane, #boardSettings, #talk) :is(textarea, .btn, summary, input):focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+:is(#boardPane, #talk) textarea { width: 100%; resize: none; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: rgba(0,0,0,.28); color: var(--text); font: 500 14px/1.4 var(--font); }
+:is(#boardPane, #talk) textarea::placeholder { color: var(--muted); opacity: .75; }
 
-#boardList { display: flex; flex-direction: column; gap: 8px; }
-.ticket { padding: 12px 14px; border-radius: 13px; background: var(--glass-2); font-size: 13.5px; }
+#boardPane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.board-bar { display: flex; flex-wrap: wrap; gap: 6px; }
+#boardOptions { margin-left: auto; }
+#boardState { color: var(--muted); font-size: 12.5px; padding: 0 4px; }
+#boardNotice, #boardError, #settingsError { padding: 9px 12px; border-radius: 9px; font-size: 13px; background: rgba(0,0,0,.28); color: var(--amber); overflow-wrap: anywhere; }
+#boardError, #settingsError { color: var(--red); }
+#boardList { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.2) transparent; }
+
+.ticket { padding: 11px 13px; border-radius: 13px; background: var(--glass-2); font-size: 13px; }
 .ticket.closed { opacity: .65; }
-.ticket .top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-.ticket .top b { font-size: 14.5px; overflow-wrap: anywhere; }
-.ticket .pill { flex: none; font-size: 12px; font-weight: 700; color: var(--muted); }
+.ticket .top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.ticket .top b { font-size: 14px; overflow-wrap: anywhere; }
+.ticket .pill { flex: none; max-width: 45%; text-align: right; font-size: 12px; font-weight: 700; color: var(--muted); }
 .ticket.run .pill { color: var(--accent); }
 .ticket.done .pill { color: var(--green); }
 .ticket.ask .pill { color: var(--amber); }
@@ -34,20 +31,25 @@
 .ticket .verdict { font-size: 13px; color: var(--muted); }
 .ticket .verdict.bad { color: var(--amber); }
 .ticket details { margin-top: 8px; font-size: 13px; }
-.ticket summary, #boardSettings > summary { cursor: pointer; color: var(--muted); border-radius: 6px; }
+.ticket summary { cursor: pointer; color: var(--muted); border-radius: 6px; }
 .ticket code { display: block; margin: 6px 0; font: 12.5px "Cascadia Mono", Consolas, monospace; user-select: all; overflow-wrap: anywhere; }
-.ticket ul { margin: 0; padding-left: 18px; color: var(--muted); }
+.ticket ul { margin: 0; padding-left: 18px; color: var(--muted); overflow-wrap: anywhere; }
 .ticket .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 11px; }
-.ticket .answer { display: flex; gap: 8px; align-items: end; margin-top: 8px; }
-#board .btn.danger { border-color: var(--red); color: var(--red); }
+.ticket .answer { display: flex; flex-direction: column; gap: 8px; align-items: end; margin-top: 8px; }
+.ticket .btn.danger { border-color: var(--red); color: var(--red); }
 
-#boardSettings { margin-bottom: 14px; padding: 11px 14px; border: 1px solid var(--line); border-radius: 13px; font-size: 13.5px; }
-#boardSettings > summary { font-weight: 700; color: var(--text); }
-#boardSettings h3 { font-size: 13.5px; margin: 14px 0 4px; }
+#boardForm { display: flex; gap: 8px; align-items: end; padding: 12px; }
+#boardForm .btn { padding: 9px 16px; }
+#talk { height: auto; min-height: 0; }
+
+#boardSettings { width: min(620px, calc(100vw - 32px)); max-width: none; max-height: calc(100vh - 32px); overflow-y: auto; font-size: 13.5px; background: linear-gradient(var(--glass), var(--glass)), #101014; }
+#boardSettings h2 { font: 700 22px/1.1 var(--display-font); margin: 0; }
+#boardSettings h3 { font-size: 13.5px; margin: 16px 0 4px; }
 #boardSettings p { margin: 0 0 6px; color: var(--muted); font-size: 12.5px; }
+#settingsError { margin-top: 12px; }
 #boardProjects { display: flex; flex-wrap: wrap; gap: 6px 18px; }
-#board .check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
-#board input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
+#boardSettings .check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
+#boardSettings input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
 .folder { display: flex; align-items: center; gap: 10px; }
 #boardFolder { overflow-wrap: anywhere; }
 .role { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 5px; }

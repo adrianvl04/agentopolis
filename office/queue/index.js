@@ -8,12 +8,12 @@ const { randomUUID } = require('crypto');
 const providers = require('../providers');
 const { cleanEnv } = require('../terminals');
 const { projectKey } = require('../projects');
-const { isTaskNotification } = require('../state');
 const { isLocalDir } = require('../pipe');
 const boards = require('./board');
 const git = require('./workspace');
 const { runCli, killLeftover } = require('./cli');
 const { createRunner } = require('./runner');
+const { createStage } = require('./stage');
 
 const ABOUT_CHARS = 600;
 const READMES = ['README.md', 'readme.md', 'README.txt', 'README'];
@@ -52,11 +52,12 @@ function load(file) {
  * @param {(msg: object) => void} deps.emit
  * @param {() => { key: string, cwd: string, name: string }[]} deps.projects los que están en la oficina
  * @param {(dir: string) => void} deps.addProject
+ * @param {(ev: object) => void} deps.show aplica un evento a la oficina 3D
  */
-function createQueue({ data, env, emit, projects, addProject }) {
+function createQueue({ data, env, emit, projects, addProject, show }) {
   const file = path.join(data, 'tasks.json'), work = path.join(data, 'work');
   const workspace = git.createWorkspace(work);
-  const runs = new Map(); // identificador de terminal -> { task, phase, greeted }
+  const stage = createStage(show, work);
   const busy = new Set(); // tareas con una decisión del usuario en curso
   const { saved, damaged } = load(file);
   const savedTasks = saved && Array.isArray(saved.tasks) ? saved.tasks.filter(t => t && typeof t === 'object') : [];
@@ -82,10 +83,10 @@ function createQueue({ data, env, emit, projects, addProject }) {
     if (!exe) return null;
     fs.mkdirSync(work, { recursive: true });
     const term = randomUUID();
-    runs.set(term, { task, phase, greeted: false });
     const cmd = providers.launch(exe, provider.headless(kind, { schema }), env);
     const input = schema && provider.withSchema ? provider.withSchema(prompt, schema) : prompt;
     const run = runCli({ ...cmd, cwd: cwd || work, env: cleanEnv(env, term, provider.env), prompt: input });
+    stage.enter(term, { phase, title: task.title });
     setBoard(b => boards.updateTask(b, task.id, { proc: { pid: run.pid, at: Date.now() } }));
     const done = run.done.then(({ stdout, stderr, stuck }) => {
       if (stuck) return { ok: false, text: `${provider.label} llevaba demasiado tiempo sin dar señales y se ha cerrado.`, data: null, limited: false };
@@ -93,6 +94,7 @@ function createQueue({ data, env, emit, projects, addProject }) {
       if (schema && r.data && !schema.required.every(k => k in r.data)) return { ...r, data: null };
       return r.ok || r.text ? r : { ...r, text: stderr.trim() };
     });
+    done.then(r => stage.leave(term, r.ok), () => stage.leave(term, false));
     return { done, kill: run.kill };
   }
 
@@ -106,7 +108,7 @@ function createQueue({ data, env, emit, projects, addProject }) {
   }
 
   const runner = createRunner({
-    getBoard: () => board, setBoard, launch, workspace, newProject,
+    getBoard: () => board, setBoard, launch, workspace, newProject, onStart: task => stage.task(task.title),
     projects: () => projects().filter(p => board.enabled.includes(p.key)).map(({ key, cwd, name }) => ({ key, cwd, name, about: aboutProject(cwd) }))
   });
   const run = promise => { promise.catch(err => { console.error(`Tablón: ${err.stack}`); fail('La cola se ha parado por un error. Mira app.log.'); }); };
@@ -156,19 +158,6 @@ function createQueue({ data, env, emit, projects, addProject }) {
     change(b => boards.setFolder(b, dir));
   }
 
-  /** El trabajo del tablón se ve en la pestaña del proyecto real, en una sola sala por tarea. */
-  function adapt(ev) {
-    const own = runs.get(ev.term);
-    if (!own) return ev;
-    if (!own.task.project) return null; // clasificando todavía no hay sala donde verlo
-    const { task, phase } = own;
-    const out = { ...ev, session_id: `tablon-${task.id}`, cwd: task.project.cwd, board: true };
-    if (ev.hook_event_name !== 'UserPromptSubmit' || isTaskNotification(ev.prompt)) return out;
-    if (own.greeted) return null; // el informe de un subagente no es una petición nueva
-    runs.set(ev.term, { ...own, greeted: true });
-    return { ...out, prompt: `${phase}: ${task.title}` };
-  }
-
   /** Copias de tareas que ya no están en el tablón. */
   function cleanUp() {
     if (damaged) return;
@@ -181,7 +170,7 @@ function createQueue({ data, env, emit, projects, addProject }) {
   cleanUp();
 
   return {
-    publish, adapt,
+    publish, adapt: stage.adapt,
     isWorking: () => runner.isWorking(),
     close: () => { runner.stop(); writeAtomic(file, board); },
     handlers: {

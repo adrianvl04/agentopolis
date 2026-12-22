@@ -7,6 +7,7 @@ import { freeRect, frustum, isFolded } from './viewport.js';
 import { openSetup } from './setup.js';
 import { providerOf } from './providers.js';
 import { setBoardProjects } from './board.js';
+import { GENERAL, generalRoom, showGeneral } from './general.js';
 
 // ---------------------------------------------------------------- utilidades
 const $ = s => document.querySelector(s);
@@ -120,7 +121,7 @@ function resize() {
   const w = innerWidth, h = innerHeight;
   if (!w || !h) return; // ventana minimizada: no hay hueco que encuadrar
   if (lastSize !== `${w}x${h}`) { lastSize = `${w}x${h}`; renderer.setSize(w, h, false); }
-  const rect = freeRect({ w, h, header: boxOf($('header')), left: boxOf($('#left')), right: boxOf($('#right')), term: boxOf($('#term')) });
+  const rect = freeRect({ w, h, header: boxOf($('header')), left: boxOf($('#left')), right: boxOf($('#right')), term: boxOf($('#term')) || boxOf($('#talk')) });
   Object.assign(camera, frustum({ w, h, rect, viewSize }));
   camera.updateProjectionMatrix();
 }
@@ -131,7 +132,7 @@ const relayout = new ResizeObserver(() => {
   cancelAnimationFrame(relayoutFrame);
   relayoutFrame = requestAnimationFrame(() => { resize(); wake(); });
 });
-for (const s of ['#left', '#right', '#term']) relayout.observe($(s));
+for (const s of ['#left', '#right', '#term', '#talk']) relayout.observe($(s));
 placeCamera(); resize();
 
 // controles: arrastrar gira, rueda acerca
@@ -310,18 +311,18 @@ let selected = localStorage.getItem('oficina.project') || null; // clave de proy
 let session = null; // sesión elegida a mano dentro del proyecto
 const ents = new Map(); // agent.id -> { person, label, desk, link, walk }
 
-const currentProject = () => projects.find(p => p.key === selected)
-  || [...projects].sort((a, b) => b.lastAt - a.lastAt)[0] || null;
+const inGeneral = () => selected === GENERAL;
+const currentProject = () => (inGeneral() ? null : projects.find(p => p.key === selected)
+  || [...projects].sort((a, b) => b.lastAt - a.lastAt)[0] || null);
 function currentRoom() {
+  if (inGeneral()) return generalRoom(rooms);
   const p = currentProject();
   if (!p) return null;
-  // una tarea del tablón no quita de la vista la conversación que ya está abierta
-  const last = p.rooms[0];
-  const own = rooms[last] && rooms[last].board ? p.live.find(id => rooms[id] && !rooms[id].board) : null;
-  return rooms[p.rooms.includes(session) ? session : own || last] || null;
+  return rooms[p.rooms.includes(session) ? session : p.rooms[0]] || null;
 }
 function select(key) {
   selected = key; session = null;
+  if (key === GENERAL) { refresh(); return; } // no se recuerda: la oficina se abre siempre en un proyecto
   if (key) localStorage.setItem('oficina.project', key); else localStorage.removeItem('oficina.project');
   refresh();
 }
@@ -377,7 +378,7 @@ function applyFolds(roomId, agentCount) {
   document.body.classList.toggle('focus', focusMode);
   $('#focus').setAttribute('aria-pressed', String(focusMode));
   for (const side of ['left', 'right']) {
-    const folded = isFolded({ manual: manualFold[side], focus: focusMode, hasAgents: agentCount > 0 });
+    const folded = isFolded({ manual: manualFold[side], focus: focusMode, hasAgents: agentCount > 0 || (side === 'right' && inGeneral()) });
     document.body.classList.toggle(`${side}-rail`, folded);
     $(`#${side}Rail`).setAttribute('aria-expanded', 'false');
     $(`#${side} .fold`).setAttribute('aria-expanded', String(!folded));
@@ -414,8 +415,8 @@ function renderPanels() {
   fadeRooms();
   const live = project ? project.live.map(id => rooms[id]).filter(Boolean) : [];
   setHtml($('#sessions'), live.length > 1
-    ? live.map(r => `<button class="chip ${cur && r.id === cur.id ? 'on' : ''}" data-id="${esc(r.id)}" title="${esc(r.iris.task)}">${esc(providerOf(r.provider).short)} · ${r.board ? 'Tablón' : r.term ? 'Oficina' : 'IDE'} · ${hhmm(r.startedAt).slice(0, 5)}</button>`).join('') : '');
-  $('#welcome').style.display = project ? 'none' : 'block';
+    ? live.map(r => `<button class="chip ${cur && r.id === cur.id ? 'on' : ''}" data-id="${esc(r.id)}" title="${esc(r.iris.task)}">${esc(providerOf(r.provider).short)} · ${r.term ? 'Oficina' : 'IDE'} · ${hhmm(r.startedAt).slice(0, 5)}</button>`).join('') : '');
+  $('#welcome').style.display = project || inGeneral() ? 'none' : 'block';
 
   const agents = cur ? Object.values(cur.agents).sort((a, b) => (a.status === 'trabajando' ? 0 : 1) - (b.status === 'trabajando' ? 0 : 1) || b.startedAt - a.startedAt) : [];
   applyFolds(cur ? cur.id : null, agents.length);
@@ -427,9 +428,10 @@ function renderPanels() {
 
   const irisS = st(cur.iris.status);
   $('#agents').innerHTML =
-    `<div class="agent boss">${avatar('Iris', true)}<div><div class="n">Iris</div><div class="s"><span class="sd" style="background:${irisS.c}"></span>${esc(irisS.t)}${cur.iris.lastTool ? ` · ${esc(cur.iris.lastTool)}` : ''}</div><div class="t">${esc(roleOf('Iris') || 'Coordinadora')} · ${esc(cur.project)} · ${esc(providerOf(cur.provider).short)}</div></div></div>` +
+    `<div class="agent boss">${avatar('Iris', true)}<div><div class="n">Iris</div><div class="s"><span class="sd" style="background:${irisS.c}"></span>${esc(irisS.t)}${cur.iris.lastTool ? ` · ${esc(cur.iris.lastTool)}` : ''}</div><div class="t">${esc(roleOf('Iris') || 'Coordinadora')} · ${esc(cur.project)}${cur.board ? '' : ` · ${esc(providerOf(cur.provider).short)}`}</div></div></div>` +
     agents.map(a => { const s = st(a.status); return `<div class="agent ${a.status !== 'trabajando' ? 'done' : ''}">${avatar(a.name)}<div><div class="n">${esc(a.name)}</div><div class="s"><span class="sd" style="background:${s.c}"></span>${esc(s.t)}${a.status === 'trabajando' && a.lastTool ? ` · ${esc(a.lastTool)}` : ''}</div><div class="t" title="${esc(a.type)}">${roleOf(a.name) ? `${esc(roleOf(a.name))} · ` : ''}${esc(a.type)}</div></div></div>`; }).join('');
 
+  if (inGeneral()) return; // a la derecha está el tablón (board.js)
   const turnAgents = agents.filter(a => a.turn === cur.turn);
   const doneN = turnAgents.filter(a => a.status !== 'trabajando').length;
   const pct = turnAgents.length ? Math.round(doneN / turnAgents.length * 100) : (cur.iris.status === 'esperando' ? 100 : 0);
@@ -483,6 +485,7 @@ $('#rooms').addEventListener('click', e => {
   select(b.dataset.key);
 });
 $('#addProject').onclick = pickFolder;
+$('#openBoard').onclick = () => select(GENERAL);
 // los chips que no caben: la rueda los desplaza en horizontal y los bordes se difuminan
 function fadeRooms() {
   const r = $('#rooms');
@@ -517,6 +520,7 @@ function refresh() {
     lastRoomId = cur && cur.id;
   }
   syncEntities(cur);
+  showGeneral(inGeneral());
   renderPanels();
   showProject(currentProject(), key => (projects.find(p => p.key === key) || { name: key }).name);
   markShadows(); wake();

@@ -1,6 +1,10 @@
 {
   "_info": "Nombre humano para cada subagent_type. Los tipos que no aparezcan aquí reciben un nombre de 'pool'. Puedes editarlo en caliente.",
   "names": {
+    "Planifica": "Elia",
+    "Ejecuta": "Toni",
+    "Revisa": "Sara",
+    "Consulta": "Quim",
     "general-purpose": "Pol",
     "Explore": "Lia",
     "Plan": "Nora",

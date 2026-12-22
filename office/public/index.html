@@ -72,10 +72,11 @@
   .btn:hover:not(:disabled), .btn.main { background: var(--accent-soft); border-color: var(--accent); }
   .btn:disabled { opacity: .4; cursor: default; }
   [hidden] { display: none !important; }
-  #term { position: fixed; left: calc(var(--left-w) + 2 * var(--gap)); right: calc(var(--right-w) + 2 * var(--gap)); bottom: var(--gap);
+  #term, #talk { position: fixed; left: calc(var(--left-w) + 2 * var(--gap)); right: calc(var(--right-w) + 2 * var(--gap)); bottom: var(--gap);
     height: var(--term-h); min-height: 180px; max-height: max(180px, calc(100vh - 236px)); /* deja siempre una franja de oficina */ z-index: 6; display: flex; flex-direction: column; overflow: hidden;
     transition: left var(--duration) var(--ease), right var(--duration) var(--ease); }
   #term.max { left: var(--gap); right: var(--gap); top: 86px; height: auto; max-height: none; }
+  #term.min { height: 46px; min-height: 0; }
   body.dragging #term { transition: none; }
   body.dragging, body.dragging * { cursor: ns-resize !important; user-select: none; }
   #termGrip { position: absolute; top: 0; left: 0; right: 0; height: 10px; cursor: ns-resize; z-index: 1; touch-action: none; outline: none; }
@@ -83,7 +84,6 @@
   #termGrip:hover::after, #termGrip:focus-visible::after, body.dragging #termGrip::after { background: var(--accent); }
   #termGrip:focus-visible::after { height: 4px; }
   #term.min #termGrip, #term.max #termGrip { display: none; }
-  #term.min { height: 46px; min-height: 0; }
   #term.min .body, #term.min .acts { display: none; }
   #term .top { display: flex; align-items: center; gap: 6px; padding: 8px 10px; flex: none; overflow: hidden; }
   #termTitle { font-weight: 700; flex: 1; min-width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -174,7 +174,7 @@
   #welcome b { font-size: 17px; display: block; margin-bottom: 6px; }
   #welcome p { color: var(--muted); margin: 0; }
   @media (max-width: 1250px) { :root { --left-w: 210px; --right-w: 230px; } }
-  @media (prefers-reduced-motion: reduce) { aside, #term { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { aside, #term, #talk { transition: none; } }
 </style>
 </head>
 <body>
@@ -184,9 +184,9 @@
 <header class="glass">
   <div class="logo"><img id="brandLogo" hidden alt=""><svg id="defaultLogo" width="22" height="22" viewBox="0 0 32 32"><rect x="5" y="7" width="22" height="16" rx="3" fill="#e9a27a"/><rect x="8" y="23" width="3" height="5" fill="#c97f5a"/><rect x="14" y="23" width="3" height="5" fill="#c97f5a"/><rect x="20" y="23" width="3" height="5" fill="#c97f5a"/><circle cx="12" cy="14" r="1.6" fill="#222"/><circle cx="20" cy="14" r="1.6" fill="#222"/></svg></div>
   <h1><span id="brandName">Agentopolis</span><small id="brandTagline">Oficina</small></h1>
+  <button id="openBoard" class="chip" title="Habla con Iris y mira a los agentes hacer tus tareas" aria-pressed="false"><span class="dot"></span>General<span id="boardBadge" hidden></span></button>
   <div id="rooms"></div>
   <button id="addProject" class="chip add" title="Añadir la carpeta de un proyecto">+ Proyecto</button>
-  <button id="openBoard" class="chip" title="Tareas que los agentes hacen solos">Tablón<span id="boardBadge" hidden></span></button>
   <button id="customize" title="Cambiar el nombre, el logo y el estilo de tu oficina" aria-label="Personalizar la oficina">🎨</button>
   <button id="focus" title="Modo foco: plegar los paneles laterales para ver la oficina" aria-label="Modo foco" aria-pressed="false">⛶</button>
   <button id="snap" title="Guardar captura de la oficina (PNG)">📷</button>
@@ -208,6 +208,18 @@
     <div class="head"><h2 id="tasksTitle">Tareas en curso</h2><button class="fold" data-side="right" title="Plegar" aria-label="Plegar el panel de tareas">›</button></div>
     <div class="scroll" id="tasks"></div>
     <div class="log" id="log"></div>
+    <div id="boardPane" hidden>
+      <div class="board-bar">
+        <button type="button" class="btn main" id="boardStart">Iniciar</button>
+        <button type="button" class="btn" id="boardPause" title="Acaba la tarea en marcha y no empieza otra" hidden>Pausar</button>
+        <button type="button" class="btn" id="boardStop" title="Interrumpe la tarea. Lo que lleve hecho se conserva" hidden>Parar ahora</button>
+        <button type="button" class="btn" id="boardOptions">Ajustes</button>
+      </div>
+      <div id="boardState" role="status"></div>
+      <div id="boardNotice" role="status" hidden></div>
+      <div id="boardError" role="alert" hidden></div>
+      <div id="boardList"></div>
+    </div>
   </div>
 </aside>
 
@@ -245,6 +257,13 @@
   </div>
 </section>
 
+<section id="talk" class="glass" aria-label="Conversación con Iris" hidden>
+  <form id="boardForm">
+    <textarea id="boardText" rows="2" maxlength="8000" aria-label="Nueva tarea" placeholder="¿Qué hay que hacer? Iris decide en qué proyecto va"></textarea>
+    <button type="submit" class="btn main">Añadir</button>
+  </form>
+</section>
+
 <dialog id="limit" class="glass"><b>Ya hay dos proyectos trabajando</b><br>Para no saturar el ordenador, cierra uno antes de abrir este. Su conversación queda guardada.
   <div class="row" id="limitList"></div><div class="row"><button class="btn" id="limitCancel">Cancelar</button></div></dialog>
 <dialog id="confirm" class="glass"><span id="confirmText"></span>
@@ -252,37 +271,20 @@
 <dialog id="remove" class="glass"><span id="removeText"></span>
   <div class="row"><button class="btn" id="removeOk">Quitar y cerrar</button><button class="btn" id="removeCancel">Cancelar</button></div></dialog>
 
-<dialog id="board" class="glass" aria-labelledby="boardTitle">
-  <header>
-    <h2 id="boardTitle">Tablón</h2>
-    <span id="boardState" role="status"></span>
-    <button type="button" class="btn main" id="boardStart">Iniciar</button>
-    <button type="button" class="btn" id="boardPause" title="Acaba la tarea en marcha y no empieza otra" hidden>Pausar</button>
-    <button type="button" class="btn" id="boardStop" title="Interrumpe la tarea. Lo que lleve hecho se conserva" hidden>Parar ahora</button>
-    <button type="button" class="btn" id="boardClose">Cerrar</button>
-  </header>
-  <div id="boardNotice" role="status" hidden></div>
-  <div id="boardError" role="alert" hidden></div>
-  <form id="boardForm">
-    <textarea id="boardText" rows="2" maxlength="8000" aria-label="Nueva tarea" placeholder="¿Qué hay que hacer? Iris decide en qué proyecto va"></textarea>
-    <button type="submit" class="btn main">Añadir</button>
-  </form>
-  <div class="board-body">
-    <details id="boardSettings">
-      <summary>Ajustes</summary>
-      <h3>Proyectos donde pueden trabajar solos</h3>
-      <p>Los agentes usan una copia del último commit. A tu proyecto solo llega una rama, y tú decides qué hacer con ella.</p>
-      <div id="boardProjects"></div>
-      <h3>Carpeta para proyectos nuevos</h3>
-      <div class="folder"><span id="boardFolder"></span><button type="button" class="btn" id="boardPick">Elegir</button></div>
-      <h3>Quién hace cada cosa</h3>
-      <p id="boardRolesHint">Si uno llega a su límite de uso, sigue el siguiente.</p>
-      <div id="boardRoles"></div>
-      <h3>Antes de iniciar</h3>
-      <p>No hay límite de tareas: la cola puede gastar toda tu cuota. Trabaja en modo automático, con tu usuario de Windows y sin pedir permiso, mientras la oficina esté abierta.</p>
-    </details>
-    <div id="boardList"></div>
-  </div>
+<dialog id="boardSettings" class="glass" aria-labelledby="boardSettingsTitle">
+  <h2 id="boardSettingsTitle">Ajustes de las tareas</h2>
+  <h3>Proyectos donde pueden trabajar solos</h3>
+  <p>Los agentes usan una copia del último commit. A tu proyecto solo llega una rama, y tú decides qué hacer con ella.</p>
+  <div id="boardProjects"></div>
+  <h3>Carpeta para proyectos nuevos</h3>
+  <div class="folder"><span id="boardFolder"></span><button type="button" class="btn" id="boardPick">Elegir</button></div>
+  <h3>Quién hace cada cosa</h3>
+  <p id="boardRolesHint">Si uno llega a su límite de uso, sigue el siguiente.</p>
+  <div id="boardRoles"></div>
+  <h3>Antes de iniciar</h3>
+  <p>No hay límite de tareas: la cola puede gastar toda tu cuota. Trabaja en modo automático, con tu usuario de Windows y sin pedir permiso, mientras la oficina esté abierta.</p>
+  <div id="settingsError" role="alert" hidden></div>
+  <div class="row"><button type="button" class="btn main" id="boardClose">Cerrar</button></div>
 </dialog>
 
 <dialog id="setup" class="glass" aria-labelledby="setupTitle">
