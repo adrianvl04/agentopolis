@@ -5,7 +5,7 @@ const $ = s => document.querySelector(s);
 const settings = $('#boardSettings'), list = $('#boardList');
 
 const STATUS = {
-  pendiente: ['En cola', 'wait'], clasificando: ['Iris la está leyendo', 'run'], planificando: ['Planificando', 'run'],
+  pendiente: ['En cola', 'wait'], planificando: ['Planificando', 'run'],
   ejecutando: ['En marcha', 'run'], revisando: ['Revisando', 'run'], 'necesita-respuesta': ['Necesita tu respuesta', 'ask'],
   lista: ['Lista para revisar', 'done'], fallida: ['Ha fallado', 'fail'], interrumpida: ['Interrumpida', 'fail'],
   integrada: ['Integrada', 'closed'], subida: ['Subida a GitHub', 'closed']
@@ -13,8 +13,6 @@ const STATUS = {
 // arriba lo que espera al usuario; al final lo ya cerrado
 const ORDER = ['ask', 'done', 'run', 'wait', 'fail', 'closed'];
 const ROLES = [['think', 'Piensa', 'Clasifica y hace el plan'], ['build', 'Ejecuta', 'Hace los cambios'], ['review', 'Revisa', 'Comprueba el resultado']];
-
-const MAX_TASKS = 200; // el mismo de office/queue/board.js
 
 let state = null; // { board, status, clis }
 let projects = [];
@@ -46,8 +44,14 @@ function say(text) {
 const cliLabel = id => (state.clis.find(c => c.id === id) || { label: id }).label;
 
 // ---------------------------------------------------------------- tareas
+// lo que se decide con un botón y no escribiendo
+const DECISIONS = {
+  folder: () => [button('Elegir carpeta', pickQueueFolder, true)],
+  enable: t => [button(`Activar ${t.project.name}`, () => { say(''); send('queue:enable', { key: t.project.key, on: true }); }, true)],
+  similar: t => [button(`Usar ${t.similar.name}`, () => send('task:choose', { id: t.id, use: true }), true), button('Crear otro', () => send('task:choose', { id: t.id, use: false }))]
+};
 function answerForm(t) {
-  if (t.needsFolder) return h('div', { className: 'acts' }, button('Elegir carpeta', pickQueueFolder, true));
+  if (t.needs) return h('div', { className: 'acts' }, ...DECISIONS[t.needs](t));
   const box = h('textarea', { rows: 2, maxLength: 4000, value: drafts.get(t.id) || '', oninput: () => drafts.set(t.id, box.value) });
   box.setAttribute('aria-label', 'Tu respuesta');
   const reply = () => { if (box.value.trim()) { send('task:answer', { id: t.id, text: box.value }); drafts.delete(t.id); } };
@@ -90,7 +94,7 @@ function result(t) {
 
 function card(t) {
   const [label, kind] = STATUS[t.status];
-  const meta = [t.project && t.project.name, whoDid(t), t.into && `en ${t.into}`].filter(Boolean).join(' · ');
+  const meta = [t.project ? t.project.name : t.newName && !t.needs && `Proyecto nuevo: ${t.newName}`, whoDid(t), t.into && `en ${t.into}`].filter(Boolean).join(' · ');
   const acts = actionsFor(t);
   return h('article', { className: `ticket ${kind}` },
     h('div', { className: 'top' }, h('b', { textContent: t.title }), h('span', { className: 'pill', textContent: label })),
@@ -112,7 +116,7 @@ function renderList() {
     const sign = JSON.stringify({ ...t, proc: null }), old = cards.get(t.id);
     if (!old || old.sign !== sign) cards.set(t.id, { el: card(t), sign });
   }
-  const wanted = tasks.length ? tasks.map(t => cards.get(t.id).el) : [h('p', { className: 'empty', textContent: 'Todavía no hay tareas. Escribe la primera abajo.' })];
+  const wanted = tasks.length ? tasks.map(t => cards.get(t.id).el) : [h('p', { className: 'empty', textContent: 'Todavía no hay tareas. Pídele algo a Iris.' })];
   if (wanted.length !== list.children.length || wanted.some((el, i) => list.children[i] !== el)) list.replaceChildren(...wanted);
 }
 
@@ -199,21 +203,5 @@ $('#boardStart').onclick = () => { say(''); send('queue:start'); };
 $('#boardPause').onclick = () => send('queue:pause');
 $('#boardStop').onclick = () => send('queue:stop');
 $('#boardPick').onclick = pickQueueFolder;
-$('#boardForm').onsubmit = e => {
-  e.preventDefault();
-  const box = $('#boardText');
-  if (!box.value.trim()) return;
-  if (state && state.board.tasks.length >= MAX_TASKS) { say(`No caben más de ${MAX_TASKS} tareas. Quita alguna de las terminadas.`); return; }
-  say('');
-  send('task:add', { text: box.value });
-  box.value = '';
-  box.focus();
-};
-$('#boardText').onkeydown = e => {
-  if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
-  e.preventDefault();
-  $('#boardForm').requestSubmit();
-};
-
 /** La oficina avisa cuando cambia la lista de proyectos. */
 export function setBoardProjects(next) { projects = next; render(); }

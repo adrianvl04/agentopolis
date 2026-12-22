@@ -258,9 +258,10 @@
 </section>
 
 <section id="talk" class="glass" aria-label="Conversación con Iris" hidden>
-  <form id="boardForm">
-    <textarea id="boardText" rows="2" maxlength="8000" aria-label="Nueva tarea" placeholder="¿Qué hay que hacer? Iris decide en qué proyecto va"></textarea>
-    <button type="submit" class="btn main">Añadir</button>
+  <div id="chatList" role="log" aria-label="Mensajes"></div>
+  <form id="chatForm">
+    <textarea id="chatText" rows="2" maxlength="8000" aria-label="Mensaje para Iris" placeholder="Escribe a Iris"></textarea>
+    <button type="submit" class="btn main">Enviar</button>
   </form>
 </section>
 

@@ -13,7 +13,7 @@ const { createState } = require('../office/state');
 const { createStage } = require('../office/queue/stage');
 
 const REPLIES = {
-  Decide: { question: '', tasks: [{ title: 'Saludo', detail: '', project: 1, newName: '' }] },
+  'Eres Iris': { reply: 'Apuntado', tasks: [{ title: 'Saludo', detail: 'Añade un saludo', kind: 'cambio', project: 1, newName: '' }], answers: [], resume: [] },
   Prepara: { plan: 'P', commit: 'feat: saludo' },
   Revisa: { approved: true, comments: 'Bien' }
 };
@@ -45,7 +45,9 @@ const status = m => m.board && m.board.tasks[0] && m.board.tasks[0].status;
 
 test('de la ventana a la rama: activar, añadir, iniciar e integrar', { timeout: 90000 }, async t => {
   const s = setup(t), h = s.queue.handlers;
-  h['task:add']({ text: 'Añade un saludo' });
+  h['chat:say']({ text: 'Añade un saludo' });
+  const asked = await s.until(m => m.board && m.board.chat.length === 2);
+  assert.deepEqual([asked.board.chat[1].text, asked.board.tasks[0].needs], ['Apuntado', 'enable']);
   assert.equal(s.queue.isWorking(), false); // sin Iniciar no se mueve
   h['queue:enable']({ key: s.project.key, on: true });
   await s.until(m => m.board && m.board.enabled.length === 1);
@@ -58,7 +60,7 @@ test('de la ventana a la rama: activar, añadir, iniciar e integrar', { timeout:
   // cada fase ha sido un agente en General, y ninguno sigue trabajando
   assert.deepEqual(Object.keys(s.office.state.rooms), ['general']);
   const agents = Object.values(s.office.state.rooms.general.agents);
-  assert.deepEqual(agents.map(a => a.type).filter(x => x !== 'Clasificar'), ['Planifica', 'Ejecuta', 'Revisa']);
+  assert.deepEqual(agents.map(a => a.type), ['Planifica', 'Ejecuta', 'Revisa']);
   assert.ok(agents.every(a => a.status === 'terminado'));
   assert.equal(s.office.state.rooms.general.iris.status, 'esperando');
 

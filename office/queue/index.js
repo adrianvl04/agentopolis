@@ -14,6 +14,7 @@ const git = require('./workspace');
 const { runCli, killLeftover } = require('./cli');
 const { createRunner } = require('./runner');
 const { createStage } = require('./stage');
+const { createChat } = require('./chat');
 
 const ABOUT_CHARS = 600;
 const READMES = ['README.md', 'readme.md', 'README.txt', 'README'];
@@ -83,11 +84,12 @@ function createQueue({ data, env, emit, projects, addProject, show }) {
     if (!exe) return null;
     fs.mkdirSync(work, { recursive: true });
     const term = randomUUID();
+    if (!task) stage.hide(term); // es Iris contestando: ya se la ve en su mesa
     const cmd = providers.launch(exe, provider.headless(kind, { schema }), env);
     const input = schema && provider.withSchema ? provider.withSchema(prompt, schema) : prompt;
     const run = runCli({ ...cmd, cwd: cwd || work, env: cleanEnv(env, term, provider.env), prompt: input });
-    stage.enter(term, { phase, title: task.title });
-    setBoard(b => boards.updateTask(b, task.id, { proc: { pid: run.pid, at: Date.now() } }));
+    if (task) stage.enter(term, { phase, title: task.title });
+    if (task) setBoard(b => boards.updateTask(b, task.id, { proc: { pid: run.pid, at: Date.now() } }));
     const done = run.done.then(({ stdout, stderr, stuck }) => {
       if (stuck) return { ok: false, text: `${provider.label} llevaba demasiado tiempo sin dar señales y se ha cerrado.`, data: null, limited: false };
       const r = provider.parseResult(stdout);
@@ -107,9 +109,26 @@ function createQueue({ data, env, emit, projects, addProject, show }) {
     return { key, cwd, name: path.basename(cwd) };
   }
 
+  /** Carpetas que ya hay donde se crean los proyectos, estén o no en la oficina. */
+  function folders() {
+    const dir = board.newProjectsDir;
+    if (!dir) return [];
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith('.'))
+        .map(d => ({ key: projectKey(path.join(dir, d.name)), cwd: path.join(dir, d.name), name: d.name }));
+    } catch (err) { console.error(`No se puede leer ${dir}: ${err.message}`); return []; }
+  }
+
   const runner = createRunner({
-    getBoard: () => board, setBoard, launch, workspace, newProject, onStart: task => stage.task(task.title),
-    projects: () => projects().filter(p => board.enabled.includes(p.key)).map(({ key, cwd, name }) => ({ key, cwd, name, about: aboutProject(cwd) }))
+    getBoard: () => board, setBoard, launch, workspace, newProject, onStart: task => stage.task(task.title)
+  });
+  const chat = createChat({
+    getBoard: () => board, setBoard, folders,
+    launch: (cli, prompt, schema) => launch({ cli, kind: 'ask', prompt, schema, cwd: null }),
+    projects: () => projects().map(({ key, cwd, name }) => ({ key, cwd, name, about: aboutProject(cwd) })),
+    isRunning: () => runner.status().running,
+    onThink: busy => (busy ? stage.think() : stage.rest()),
+    onChange: () => run(runner.wake())
   });
   const run = promise => { promise.catch(err => { console.error(`Tablón: ${err.stack}`); fail('La cola se ha parado por un error. Mira app.log.'); }); };
   const change = fn => { setBoard(fn); run(runner.wake()); };
@@ -145,9 +164,17 @@ function createQueue({ data, env, emit, projects, addProject, show }) {
     if (!gone) fail(`La rama ${task.branch} tiene commits posteriores a los del agente, así que se conserva en el proyecto.`);
   });
 
+  /** La carpeta de nombre parecido puede no estar todavía en la oficina. */
+  function choose({ id, use }) {
+    const task = boards.findTask(board, id);
+    if (!task || task.needs !== 'similar') return;
+    if (use) addProject(task.similar.cwd);
+    change(b => boards.chooseSimilar(b, id, use === true));
+  }
+
   async function enable({ key, on }) {
     const p = projects().find(x => x.key === key);
-    if (!p) return;
+    if (!p) { fail('Ese proyecto ya no está en la oficina. Añádelo con «+ Proyecto».'); return; }
     const problem = on ? await git.problemWith(p.cwd) : null;
     if (problem) { fail(`${p.name}: ${problem}`); publish(); return; }
     change(b => boards.setEnabled(b, key, !!on));
@@ -172,9 +199,11 @@ function createQueue({ data, env, emit, projects, addProject, show }) {
   return {
     publish, adapt: stage.adapt,
     isWorking: () => runner.isWorking(),
-    close: () => { runner.stop(); writeAtomic(file, board); },
+    close: () => { chat.close(); runner.stop(); writeAtomic(file, board); },
     handlers: {
-      'task:add': m => change(b => boards.addTask(b, m.text)),
+      'chat:say': m => run(chat.say(m.text)),
+      'chat:retry': m => run(chat.retry(m.id)),
+      'task:choose': choose,
       'task:answer': m => change(b => boards.answerTask(b, m.id, m.text)),
       'task:retry': m => change(b => boards.retryTask(b, m.id)),
       'task:integrate': m => integrate(m.id),

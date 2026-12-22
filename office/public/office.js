@@ -7,6 +7,7 @@ import { freeRect, frustum, isFolded } from './viewport.js';
 import { openSetup } from './setup.js';
 import { providerOf } from './providers.js';
 import { setBoardProjects } from './board.js';
+import './chat.js';
 import { GENERAL, generalRoom, showGeneral } from './general.js';
 
 // ---------------------------------------------------------------- utilidades

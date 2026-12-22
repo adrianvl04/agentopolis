@@ -5,12 +5,12 @@ const assert = require('node:assert/strict');
 const b = require('../office/queue/board');
 
 const withTask = (change = {}) => {
-  const board = b.addTask(b.createBoard(null), 'Añade un saludo\ncon detalle');
+  const board = b.addTask(b.createBoard(null), 'Añade un saludo\ncon detalle', { newName: 'saludos' });
   return b.updateTask(board, board.tasks[0].id, change);
 };
 
 test('el tablón empieza vacío, sin proyectos activados y con Claude en todo', () => {
-  assert.deepEqual(b.createBoard(null), { enabled: [], newProjectsDir: null, roles: { think: ['claude'], build: ['claude'], review: ['claude'] }, tasks: [] });
+  assert.deepEqual(b.createBoard(null), { enabled: [], newProjectsDir: null, roles: { think: ['claude'], build: ['claude'], review: ['claude'] }, tasks: [], chat: [] });
 });
 
 test('añadir una tarea no cambia el tablón original', () => {
@@ -43,15 +43,31 @@ test('la respuesta se suma al texto y la tarea vuelve a la cola', () => {
   assert.match(task.text, /¿Cuál\?[\s\S]*La web/);
 });
 
-test('una tarea dividida deja sus partes en el mismo sitio', () => {
-  const board = b.addTask(withTask(), 'Última');
-  const project = { key: 'k', cwd: 'C:\\k', name: 'k' };
-  const out = b.splitTask(board, board.tasks[0].id, [{ title: 'A', text: 'a', project }, { title: 'B', text: 'b', project }]);
-  assert.deepEqual(out.tasks.map(t => t.title), ['A', 'B', 'Última']);
+const PROJECT = { key: 'k', cwd: 'C:\\k', name: 'k' };
+
+test('una tarea de un proyecto sin activar espera, y al activarlo sigue', () => {
+  const board = b.addTask(b.createBoard(null), 'Hola', { project: PROJECT });
+  assert.deepEqual([board.tasks[0].status, board.tasks[0].needs], ['necesita-respuesta', 'enable']);
+  assert.equal(b.answerTask(board, board.tasks[0].id, 'sí'), board); // se decide con el botón
+  assert.equal(b.setEnabled(board, 'k', true).tasks[0].status, 'pendiente');
+});
+
+test('con una carpeta de nombre parecido, el usuario elige', () => {
+  const board = withTask({ status: 'necesita-respuesta', needs: 'similar', similar: PROJECT }), { id } = board.tasks[0];
+  const used = b.chooseSimilar(board, id, true).tasks[0], other = b.chooseSimilar(board, id, false).tasks[0];
+  assert.deepEqual([used.project, used.needs], [PROJECT, 'enable']);
+  assert.deepEqual([other.project, other.status, other.newName], [null, 'pendiente', 'saludos']);
+});
+
+test('las tareas sin clasificar de la versión anterior pasan a la conversación', () => {
+  const old = { id: 'aaaaaaaa', text: 'Haz algo', title: 'Haz algo', status: 'clasificando', project: null };
+  const board = b.createBoard({ tasks: [old, { ...old, id: 'bbbbbbbb', project: PROJECT, status: 'lista' }] });
+  assert.deepEqual(board.tasks.map(t => t.id), ['bbbbbbbb']);
+  assert.deepEqual(board.chat.map(m => [m.text, m.status]), [['Haz algo', 'fallido']]);
 });
 
 test('elegir la carpeta reanuda solo las tareas que la esperaban', () => {
-  const waiting = b.addTask(withTask({ status: 'necesita-respuesta', needsFolder: true }), 'Otra');
+  const waiting = b.addTask(withTask({ status: 'necesita-respuesta', needs: 'folder' }), 'Otra');
   const board = b.setFolder(b.updateTask(waiting, waiting.tasks[1].id, { status: 'necesita-respuesta' }), 'C:\\dev');
   assert.deepEqual(board.tasks.map(t => t.status), ['pendiente', 'necesita-respuesta']);
 });
