@@ -20,7 +20,6 @@ const providers = require('./providers');
 const { createQueue } = require('./queue');
 
 const STATE_FILE = path.join(DATA, 'state.json');
-const TASKS_FILE = path.join(DATA, 'tasks.json');
 const PROJECTS_FILE = path.join(DATA, 'projects.json');
 const USER_AGENTS = path.join(DATA, 'agents.json');
 // agents.json del usuario (si existe) tiene prioridad sobre el que trae el plugin
@@ -92,7 +91,7 @@ function pinProject(dir) {
 }
 
 // ---------- tablón (parado hasta que el usuario pulsa Iniciar) ----------
-const queue = createQueue({ data: DATA, saved: readJson(TASKS_FILE, null), env: process.env, emit, projects, addProject: pinProject });
+const queue = createQueue({ data: DATA, env: process.env, emit, projects, addProject: pinProject });
 
 // ---------- mensajes de la ventana ----------
 function addProject(dir) {

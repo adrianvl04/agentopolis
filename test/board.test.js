@@ -27,12 +27,12 @@ test('al reabrir, lo que estaba a medias queda interrumpido y lo roto se descart
   assert.equal(again.tasks[0].status, 'interrumpida');
 });
 
-test('una interrumpida conserva el plan y una fallida empieza de cero', () => {
-  for (const [status, plan] of [['interrumpida', 'P'], ['fallida', null]]) {
+test('al reintentar se conserva el plan', () => {
+  for (const status of ['interrumpida', 'fallida']) {
     const board = withTask({ status, plan: 'P' });
     const task = b.retryTask(board, board.tasks[0].id).tasks[0];
     assert.equal(task.status, 'pendiente');
-    assert.equal(task.plan, plan);
+    assert.equal(task.plan, 'P');
   }
 });
 

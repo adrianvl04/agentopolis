@@ -66,12 +66,11 @@ function answerTask(board, id, answer) {
   return updateTask(board, id, { text, status: 'pendiente', question: null, needsFolder: false });
 }
 
-/** Una interrumpida sigue donde estaba; una fallida empieza de cero. */
+/** Vuelve a la cola y sigue donde estaba: el plan y lo hecho se conservan. */
 function retryTask(board, id) {
   const task = findTask(board, id);
   if (!task || !['interrumpida', 'fallida'].includes(task.status)) return board;
-  const fresh = task.status === 'fallida' ? { plan: null, commit: null, base: null, branch: null } : {};
-  return updateTask(board, id, { ...fresh, status: 'pendiente', error: null });
+  return updateTask(board, id, { status: 'pendiente', error: null });
 }
 
 const nextTask = board => board.tasks.find(t => t.status === 'pendiente') || null;

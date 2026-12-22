@@ -61,7 +61,7 @@ const build = (text, planText, comments) => [
     '- Trabaja solo dentro de esta carpeta. Es una copia aislada: no hagas commits, no cambies de rama y no intentes subir nada. De eso se encarga la aplicación.',
     `- ${RULES} ${DATA_NOTE}`,
     '- Comprueba el resultado con los tests o ejecutándolo. No dejes procesos en marcha.',
-    '- Termina con un resumen de 2 a 5 frases para el usuario: qué ha cambiado, qué has comprobado y qué queda pendiente. No afirmes haber comprobado algo que no has ejecutado.'
+    '- Termina con un resumen de 2 a 5 frases para el usuario: qué ha cambiado, qué has comprobado y qué queda pendiente. No afirmes haber comprobado algo que no has ejecutado. No menciones los commits ni la copia: no son cosa del usuario.'
   ].join('\n')
 ].filter(Boolean).join('\n\n');
 

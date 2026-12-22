@@ -30,8 +30,8 @@ async function delivered(t, file = 'nuevo.txt', text = 'hola\n') {
   const { base, branch } = await s.ws.prepare(ID, s.repo, 'Añade: un Saludo');
   fs.writeFileSync(path.join(s.ws.dirOf(ID), file), text);
   const changes = await s.ws.snapshot(ID, base, 'feat: saludo');
-  await s.ws.deliver(ID, s.repo, branch);
-  return { ...s, branch, changes };
+  const tip = await s.ws.deliver(ID, s.repo, branch);
+  return { ...s, branch, changes, tip };
 }
 
 test('la copia no tiene remoto y trabaja en su propia rama', async t => {
@@ -77,10 +77,34 @@ test('si hay conflicto se deshace y la rama se conserva', async t => {
 });
 
 test('descartar borra la rama y se puede repetir', async t => {
-  const { repo, branch } = await delivered(t);
-  await w.discard(repo, branch);
-  await w.discard(repo, branch);
+  const { repo, branch, tip } = await delivered(t);
+  assert.equal(await w.discard(repo, branch, tip), true);
+  assert.equal(await w.discard(repo, branch, tip), true);
   assert.equal(sh(repo, 'branch', '--list', branch), '');
+});
+
+test('descartar conserva la rama si el usuario ha seguido trabajando en ella', async t => {
+  const { repo, branch, tip } = await delivered(t);
+  sh(repo, 'checkout', '-q', branch);
+  sh(repo, 'commit', '-q', '--allow-empty', '-m', 'fix: mío');
+  sh(repo, 'checkout', '-q', 'main');
+  assert.equal(await w.discard(repo, branch, tip), false);
+  assert.equal(sh(repo, 'log', '-1', '--format=%s', branch), 'fix: mío');
+});
+
+test('el agente no puede esconder un cambio ni rehacer el historial', async t => {
+  const { repo, ws } = setup(t);
+  const { base } = await ws.prepare(ID, repo, 'x');
+  const dir = ws.dirOf(ID);
+  fs.mkdirSync(path.join(dir, '.husky'));
+  fs.writeFileSync(path.join(dir, '.husky', 'pre-commit'), 'malo\n');
+  sh(dir, 'add', '.'); sh(dir, 'commit', '-qm', 'x');
+  sh(dir, 'replace', 'HEAD', base); // git enseñaría el commit original, sin el fichero
+  const { files, sensitive } = await ws.snapshot(ID, base, 'feat: x');
+  assert.deepEqual([files, sensitive], [['.husky/pre-commit'], ['.husky/pre-commit']]);
+  sh(dir, 'checkout', '-q', '--orphan', 'otra');
+  sh(dir, 'commit', '-qm', 'y');
+  await assert.rejects(ws.snapshot(ID, base, 'feat: x'), /historial/);
 });
 
 test('subir manda solo esa rama', async t => {

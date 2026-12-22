@@ -12,7 +12,7 @@ const { isTaskNotification } = require('../state');
 const { isLocalDir } = require('../pipe');
 const boards = require('./board');
 const git = require('./workspace');
-const { runCli } = require('./cli');
+const { runCli, killLeftover } = require('./cli');
 const { createRunner } = require('./runner');
 
 const ABOUT_CHARS = 600;
@@ -31,21 +31,38 @@ function writeAtomic(file, value) {
   try { fs.writeFileSync(tmp, JSON.stringify(value)); fs.renameSync(tmp, file); } catch (err) { console.error(`No se puede guardar ${file}: ${err.message}`); }
 }
 
+/** Lo guardado. Un fichero dañado se aparta en vez de sobrescribirlo, y entonces no se borra ninguna copia. */
+function load(file) {
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch (err) {
+    if (err.code !== 'ENOENT') console.error(`No se puede leer ${file}: ${err.message}`);
+    return { saved: null, damaged: err.code !== 'ENOENT' };
+  }
+  try { return { saved: JSON.parse(raw), damaged: false }; } catch (err) {
+    console.error(`${file} está dañado y se aparta: ${err.message}`);
+    try { fs.renameSync(file, `${file}.bad`); } catch (e) { console.error(`No se puede apartar: ${e.message}`); }
+    return { saved: null, damaged: true };
+  }
+}
+
 /**
  * @param {object} deps
  * @param {string} deps.data carpeta de datos de la aplicación
- * @param {object | null} deps.saved lo que se guardó en tasks.json
  * @param {object} deps.env
  * @param {(msg: object) => void} deps.emit
  * @param {() => { key: string, cwd: string, name: string }[]} deps.projects los que están en la oficina
  * @param {(dir: string) => void} deps.addProject
  */
-function createQueue({ data, saved, env, emit, projects, addProject }) {
+function createQueue({ data, env, emit, projects, addProject }) {
   const file = path.join(data, 'tasks.json'), work = path.join(data, 'work');
   const workspace = git.createWorkspace(work);
   const runs = new Map(); // identificador de terminal -> { task, phase, greeted }
   const busy = new Set(); // tareas con una decisión del usuario en curso
+  const { saved, damaged } = load(file);
+  const savedTasks = saved && Array.isArray(saved.tasks) ? saved.tasks.filter(t => t && typeof t === 'object') : [];
   let board = boards.createBoard(saved);
+  // antes de tocar una copia, que no quede trabajando en ella un CLI de la vez anterior
+  const settled = Promise.all(savedTasks.filter(t => boards.WORKING.has(t.status) && t.proc).map(t => killLeftover(t.proc)));
 
   function publish() {
     const clis = providers.ids.map(id => providers.get(id)).filter(p => p.headless)
@@ -66,11 +83,14 @@ function createQueue({ data, saved, env, emit, projects, addProject }) {
     fs.mkdirSync(work, { recursive: true });
     const term = randomUUID();
     runs.set(term, { task, phase, greeted: false });
-    const cmd = providers.launch(exe, provider.headless(kind, { schema, dir: work }), env);
-    const run = runCli({ ...cmd, cwd: cwd || work, env: cleanEnv(env, term, provider.env), prompt });
+    const cmd = providers.launch(exe, provider.headless(kind, { schema }), env);
+    const input = schema && provider.withSchema ? provider.withSchema(prompt, schema) : prompt;
+    const run = runCli({ ...cmd, cwd: cwd || work, env: cleanEnv(env, term, provider.env), prompt: input });
+    setBoard(b => boards.updateTask(b, task.id, { proc: { pid: run.pid, at: Date.now() } }));
     const done = run.done.then(({ stdout, stderr, stuck }) => {
       if (stuck) return { ok: false, text: `${provider.label} llevaba demasiado tiempo sin dar señales y se ha cerrado.`, data: null, limited: false };
       const r = provider.parseResult(stdout);
+      if (schema && r.data && !schema.required.every(k => k in r.data)) return { ...r, data: null };
       return r.ok || r.text ? r : { ...r, text: stderr.trim() };
     });
     return { done, kill: run.kill };
@@ -105,7 +125,7 @@ function createQueue({ data, saved, env, emit, projects, addProject }) {
   const ready = task => task.status === 'lista' && !!task.branch;
 
   const integrate = id => decide(id, async task => {
-    if (!ready(task) && task.status !== 'subida') return;
+    if (!ready(task)) return;
     const into = await git.integrate(task.project.cwd, task.branch);
     setBoard(b => boards.updateTask(b, id, { status: 'integrada', into }));
   });
@@ -116,9 +136,11 @@ function createQueue({ data, saved, env, emit, projects, addProject }) {
     if (url) emit({ type: 'board:open', url });
   });
   const remove = id => decide(id, async task => {
-    if (ready(task)) await git.discard(task.project.cwd, task.branch);
+    await settled;
+    const gone = !ready(task) || await git.discard(task.project.cwd, task.branch, task.tip);
+    setBoard(b => boards.removeTask(b, id)); // antes de esperar al disco, para que la cola no la coja
     await workspace.remove(id);
-    setBoard(b => boards.removeTask(b, id));
+    if (!gone) fail(`La rama ${task.branch} tiene commits posteriores a los del agente, así que se conserva en el proyecto.`);
   });
 
   async function enable({ key, on }) {
@@ -137,7 +159,8 @@ function createQueue({ data, saved, env, emit, projects, addProject }) {
   /** El trabajo del tablón se ve en la pestaña del proyecto real, en una sola sala por tarea. */
   function adapt(ev) {
     const own = runs.get(ev.term);
-    if (!own || !own.task.project) return ev;
+    if (!own) return ev;
+    if (!own.task.project) return null; // clasificando todavía no hay sala donde verlo
     const { task, phase } = own;
     const out = { ...ev, session_id: `tablon-${task.id}`, cwd: task.project.cwd, board: true };
     if (ev.hook_event_name !== 'UserPromptSubmit' || isTaskNotification(ev.prompt)) return out;
@@ -148,9 +171,10 @@ function createQueue({ data, saved, env, emit, projects, addProject }) {
 
   /** Copias de tareas que ya no están en el tablón. */
   function cleanUp() {
+    if (damaged) return;
     let ids = [];
     try { ids = fs.readdirSync(work); } catch { /* todavía no hay ninguna */ }
-    for (const id of ids.filter(x => /^[0-9a-f]{8}$/.test(x) && !boards.findTask(board, x))) {
+    for (const id of ids.filter(x => /^[0-9a-f]{8}$/.test(x) && !savedTasks.some(t => t.id === x))) {
       workspace.remove(id).catch(err => console.error(`No se puede borrar la copia ${id}: ${err.message}`));
     }
   }
@@ -167,7 +191,7 @@ function createQueue({ data, saved, env, emit, projects, addProject }) {
       'task:integrate': m => integrate(m.id),
       'task:push': m => push(m.id),
       'task:remove': m => remove(m.id),
-      'queue:start': () => run(runner.start()),
+      'queue:start': () => run(settled.then(() => runner.start())),
       'queue:pause': () => runner.pause(),
       'queue:stop': () => runner.stop(),
       'queue:enable': m => run(enable(m)),

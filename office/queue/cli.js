@@ -16,7 +16,7 @@ function killTree(child) {
 
 /**
  * @param {{ file: string, args: string[], cwd: string, env: object, prompt: string, silenceMs?: number }} job
- * @returns {{ done: Promise<{ code: number | null, stdout: string, stderr: string, stuck: boolean }>, kill: () => void }}
+ * @returns {{ pid: number | undefined, done: Promise<{ code: number | null, stdout: string, stderr: string, stuck: boolean }>, kill: () => void }}
  */
 function runCli({ file, args, cwd, env, prompt, silenceMs = SILENCE_MS }) {
   const child = spawn(file, args, { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -35,7 +35,18 @@ function runCli({ file, args, cwd, env, prompt, silenceMs = SILENCE_MS }) {
     child.stdin.on('error', () => {}); // ha terminado antes de leerlo: lo cuenta 'close'
     child.stdin.end(prompt);
   });
-  return { done, kill };
+  return { pid: child.pid, done, kill };
 }
 
-module.exports = { runCli };
+const START_MARGIN_MS = 10000;
+/**
+ * Cierra un CLI que siguió vivo porque la oficina murió sin despedirse. Solo si es el mismo proceso:
+ * Windows reutiliza los números, así que también tiene que coincidir la hora a la que empezó.
+ */
+function killLeftover({ pid, at }) {
+  if (process.platform !== 'win32' || !Number.isInteger(pid) || !Number.isInteger(at)) return Promise.resolve();
+  const script = `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p -and [Math]::Abs(([DateTimeOffset]$p.StartTime).ToUnixTimeMilliseconds() - ${at}) -lt ${START_MARGIN_MS}) { taskkill /PID ${pid} /T /F }`;
+  return new Promise(resolve => { execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 30000 }, () => resolve()); });
+}
+
+module.exports = { runCli, killLeftover };

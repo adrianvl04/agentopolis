@@ -151,18 +151,19 @@ class OfficeWindow : Form
         string msg;
         try { msg = e.TryGetWebMessageAsString(); } catch (ArgumentException) { return; }
         if (msg == "host:quit") BeginInvoke(new Action(Quit));
-        else if (msg == "host:pickFolder") BeginInvoke(new Action(PickFolder));
+        else if (msg == "host:pickFolder") BeginInvoke(new Action(() => PickFolder("addProject", "Elige la carpeta del proyecto")));
+        else if (msg == "host:pickQueueFolder") BeginInvoke(new Action(() => PickFolder("queue:folder", "Elige dónde se crean los proyectos nuevos")));
         else if (msg.StartsWith("host:open:", StringComparison.Ordinal)) OpenLink(msg.Substring(10));
         else if (!msg.StartsWith("host:", StringComparison.Ordinal)) Send(msg);
     }
 
-    void PickFolder()
+    void PickFolder(string type, string description)
     {
         using (FolderBrowserDialog dialog = new FolderBrowserDialog())
         {
-            dialog.Description = "Elige la carpeta del proyecto";
+            dialog.Description = description;
             if (dialog.ShowDialog(this) == DialogResult.OK)
-                Send("{\"type\":\"addProject\",\"path\":" + Quote(dialog.SelectedPath) + "}");
+                Send("{\"type\":" + Quote(type) + ",\"path\":" + Quote(dialog.SelectedPath) + "}");
         }
     }
 

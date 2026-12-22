@@ -8,6 +8,7 @@
 <link id="favicon" rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='5' y='7' width='22' height='16' rx='3' fill='%23e9a27a'/><rect x='8' y='23' width='3' height='5' fill='%23c97f5a'/><rect x='14' y='23' width='3' height='5' fill='%23c97f5a'/><rect x='20' y='23' width='3' height='5' fill='%23c97f5a'/><circle cx='12' cy='14' r='1.6' fill='%23222'/><circle cx='20' cy='14' r='1.6' fill='%23222'/></svg>">
 <link rel="stylesheet" href="/vendor/xterm.css">
 <link rel="stylesheet" href="/setup.css">
+<link rel="stylesheet" href="/board.css">
 <style>
   :root {
     --glass: rgba(22, 46, 32, .9);
@@ -185,6 +186,7 @@
   <h1><span id="brandName">Agentopolis</span><small id="brandTagline">Oficina</small></h1>
   <div id="rooms"></div>
   <button id="addProject" class="chip add" title="Añadir la carpeta de un proyecto">+ Proyecto</button>
+  <button id="openBoard" class="chip" title="Tareas que los agentes hacen solos">Tablón<span id="boardBadge" hidden></span></button>
   <button id="customize" title="Cambiar el nombre, el logo y el estilo de tu oficina" aria-label="Personalizar la oficina">🎨</button>
   <button id="focus" title="Modo foco: plegar los paneles laterales para ver la oficina" aria-label="Modo foco" aria-pressed="false">⛶</button>
   <button id="snap" title="Guardar captura de la oficina (PNG)">📷</button>
@@ -249,6 +251,39 @@
   <div class="row"><button class="btn" id="confirmOk"></button><button class="btn main" id="confirmCancel">Cancelar</button></div></dialog>
 <dialog id="remove" class="glass"><span id="removeText"></span>
   <div class="row"><button class="btn" id="removeOk">Quitar y cerrar</button><button class="btn" id="removeCancel">Cancelar</button></div></dialog>
+
+<dialog id="board" class="glass" aria-labelledby="boardTitle">
+  <header>
+    <h2 id="boardTitle">Tablón</h2>
+    <span id="boardState" role="status"></span>
+    <button type="button" class="btn main" id="boardStart">Iniciar</button>
+    <button type="button" class="btn" id="boardPause" title="Acaba la tarea en marcha y no empieza otra" hidden>Pausar</button>
+    <button type="button" class="btn" id="boardStop" title="Interrumpe la tarea. Lo que lleve hecho se conserva" hidden>Parar ahora</button>
+    <button type="button" class="btn" id="boardClose">Cerrar</button>
+  </header>
+  <div id="boardNotice" role="status" hidden></div>
+  <div id="boardError" role="alert" hidden></div>
+  <form id="boardForm">
+    <textarea id="boardText" rows="2" maxlength="8000" aria-label="Nueva tarea" placeholder="¿Qué hay que hacer? Iris decide en qué proyecto va"></textarea>
+    <button type="submit" class="btn main">Añadir</button>
+  </form>
+  <div class="board-body">
+    <details id="boardSettings">
+      <summary>Ajustes</summary>
+      <h3>Proyectos donde pueden trabajar solos</h3>
+      <p>Los agentes usan una copia del último commit. A tu proyecto solo llega una rama, y tú decides qué hacer con ella.</p>
+      <div id="boardProjects"></div>
+      <h3>Carpeta para proyectos nuevos</h3>
+      <div class="folder"><span id="boardFolder"></span><button type="button" class="btn" id="boardPick">Elegir</button></div>
+      <h3>Quién hace cada cosa</h3>
+      <p id="boardRolesHint">Si uno llega a su límite de uso, sigue el siguiente.</p>
+      <div id="boardRoles"></div>
+      <h3>Antes de iniciar</h3>
+      <p>No hay límite de tareas: la cola puede gastar toda tu cuota. Trabaja en modo automático, con tu usuario de Windows y sin pedir permiso, mientras la oficina esté abierta.</p>
+    </details>
+    <div id="boardList"></div>
+  </div>
+</dialog>
 
 <dialog id="setup" class="glass" aria-labelledby="setupTitle">
   <form id="setupForm" novalidate>

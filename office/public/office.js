@@ -6,6 +6,7 @@ import { showProject } from './terminal.js';
 import { freeRect, frustum, isFolded } from './viewport.js';
 import { openSetup } from './setup.js';
 import { providerOf } from './providers.js';
+import { setBoardProjects } from './board.js';
 
 // ---------------------------------------------------------------- utilidades
 const $ = s => document.querySelector(s);
@@ -314,7 +315,10 @@ const currentProject = () => projects.find(p => p.key === selected)
 function currentRoom() {
   const p = currentProject();
   if (!p) return null;
-  return rooms[p.rooms.includes(session) ? session : p.rooms[0]] || null;
+  // una tarea del tablón no quita de la vista la conversación que ya está abierta
+  const last = p.rooms[0];
+  const own = rooms[last] && rooms[last].board ? p.live.find(id => rooms[id] && !rooms[id].board) : null;
+  return rooms[p.rooms.includes(session) ? session : own || last] || null;
 }
 function select(key) {
   selected = key; session = null;
@@ -410,7 +414,7 @@ function renderPanels() {
   fadeRooms();
   const live = project ? project.live.map(id => rooms[id]).filter(Boolean) : [];
   setHtml($('#sessions'), live.length > 1
-    ? live.map(r => `<button class="chip ${cur && r.id === cur.id ? 'on' : ''}" data-id="${esc(r.id)}" title="${esc(r.iris.task)}">${esc(providerOf(r.provider).short)} · ${r.term ? 'Oficina' : 'IDE'} · ${hhmm(r.startedAt).slice(0, 5)}</button>`).join('') : '');
+    ? live.map(r => `<button class="chip ${cur && r.id === cur.id ? 'on' : ''}" data-id="${esc(r.id)}" title="${esc(r.iris.task)}">${esc(providerOf(r.provider).short)} · ${r.board ? 'Tablón' : r.term ? 'Oficina' : 'IDE'} · ${hhmm(r.startedAt).slice(0, 5)}</button>`).join('') : '');
   $('#welcome').style.display = project ? 'none' : 'block';
 
   const agents = cur ? Object.values(cur.agents).sort((a, b) => (a.status === 'trabajando' ? 0 : 1) - (b.status === 'trabajando' ? 0 : 1) || b.startedAt - a.startedAt) : [];
@@ -525,10 +529,11 @@ on('snapshot', m => {
   for (const k of Object.keys(rooms)) delete rooms[k];
   Object.assign(rooms, m.rooms);
   projects = m.projects;
+  setBoardProjects(projects);
   setLive(true, 'EN DIRECTO');
   refresh();
 });
-on('projects', m => { projects = m.projects; refresh(); });
+on('projects', m => { projects = m.projects; setBoardProjects(projects); refresh(); });
 on('room', m => { rooms[m.room.id] = m.room; }); // justo después llega 'projects', que repinta
 on('remove', m => { delete rooms[m.id]; });
 on('select', m => select(m.key));

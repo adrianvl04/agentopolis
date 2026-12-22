@@ -12,8 +12,12 @@ const TASK_ID = /^[0-9a-f]{8}$/;
 const MAX_SLUG = 40;
 const MAX_NAME_TRIES = 50;
 const RESERVED_NAME = /^(con|prn|aux|nul|com\d|lpt\d)$/i;
+const TAMPERED = ['commondir', 'config.worktree', 'shallow', 'info/grafts', 'info/attributes', 'config']; // dentro de .git
+// ficheros que otros programas ejecutan o obedecen solos después de integrar
+const SELF_RUNNING = /(^|\/)(\.husky|\.githooks|\.vscode|\.idea|\.claude|\.codex|\.gemini)\/|(^|\/)(\.mcp\.json|\.envrc|\.gitattributes|\.gitmodules)$|^\.github\/workflows\//i;
 // el agente ha podido tocar la copia: nada de lo que haya dejado en su .git se ejecuta
-const UNTRUSTED = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'commit.gpgSign=false'];
+// ni puede hacer que se vea algo distinto de lo que se entrega (--no-replace-objects)
+const UNTRUSTED = ['--no-replace-objects', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'commit.gpgSign=false'];
 
 /** Error con un mensaje pensado para el usuario. */
 class WorkspaceError extends Error {}
@@ -70,8 +74,7 @@ function createWorkspace(root) {
   async function inCopy(id, args) {
     const dir = dirOf(id), dotGit = path.join(dir, '.git');
     if (!fs.lstatSync(dotGit).isDirectory()) throw new WorkspaceError('La copia de trabajo se ha estropeado.');
-    fs.rmSync(path.join(dotGit, 'commondir'), { force: true });
-    fs.rmSync(path.join(dotGit, 'config.worktree'), { force: true });
+    for (const f of TAMPERED) fs.rmSync(path.join(dotGit, f), { force: true });
     fs.copyFileSync(configCopy(id), path.join(dotGit, 'config'));
     return git(dir, [...UNTRUSTED, ...args]);
   }
@@ -94,17 +97,21 @@ function createWorkspace(root) {
   async function snapshot(id, base, message) {
     await inCopy(id, ['add', '-A']);
     if ((await inCopy(id, ['status', '--porcelain'])).trim()) await inCopy(id, ['commit', '-q', '-m', message]);
+    const onTop = await inCopy(id, ['merge-base', '--is-ancestor', base, 'HEAD']).then(() => true, () => false);
+    if (!onTop) throw new WorkspaceError('El agente ha rehecho el historial de git. No se entrega.');
     const range = [base, 'HEAD'];
     const files = (await inCopy(id, ['diff', '--no-ext-diff', '--no-textconv', '--name-only', '-z', ...range])).split('\0').filter(Boolean);
     const diff = await inCopy(id, ['diff', '--no-ext-diff', '--no-textconv', ...range]);
-    return { files, diff };
+    return { files, diff, sensitive: files.filter(f => SELF_RUNNING.test(f)) };
   }
 
-  /** Lleva la rama al proyecto. No cambia de rama ni toca ningún fichero. */
+  /** Lleva la rama al proyecto. No cambia de rama ni toca ningún fichero. @returns {Promise<string>} el commit entregado */
   async function deliver(id, projectDir, branch) {
-    await inCopy(id, ['rev-parse', 'HEAD']); // deja la copia con su configuración original
-    await git(projectDir, [...UNTRUSTED, 'fetch', '-q', '--no-tags', '--no-write-fetch-head', dirOf(id), `+HEAD:refs/heads/${branch}`]);
-    await remove(id);
+    const tip = (await inCopy(id, ['rev-parse', 'HEAD'])).trim(); // y deja la copia con su configuración original
+    await git(projectDir, [...UNTRUSTED, '-c', 'fetch.fsckObjects=true', 'fetch', '-q', '--no-tags', '--no-write-fetch-head', dirOf(id), `+HEAD:refs/heads/${branch}`]);
+    // la rama ya está entregada: si Windows tiene la copia bloqueada, se borra al abrir la oficina otro día
+    await remove(id).catch(err => console.error(`No se puede borrar la copia ${id}: ${err.message}`));
+    return tip;
   }
 
   return { dirOf, exists: id => fs.existsSync(path.join(dirOf(id), '.git')) && fs.existsSync(configCopy(id)), prepare, snapshot, deliver, remove };
@@ -146,8 +153,12 @@ async function push(cwd, branch) {
   return pullRequestUrl(remote, branch);
 }
 
-async function discard(cwd, branch) {
-  if (await branchExists(cwd, branch)) await git(cwd, ['branch', '-D', branch]);
+/** Borra la rama solo si sigue como se entregó. @returns {Promise<boolean>} false si tiene commits posteriores y se conserva */
+async function discard(cwd, branch, tip) {
+  if (!(await branchExists(cwd, branch))) return true;
+  if ((await line(cwd, ['rev-parse', `refs/heads/${branch}`])) !== tip) return false;
+  try { await git(cwd, ['branch', '-D', branch]); } catch (err) { throw new WorkspaceError(`No se puede borrar la rama: ${err.detail || err.message}`); }
+  return true;
 }
 
 /** Crea un proyecto vacío. Si el nombre ya existe prueba con otro: nunca usa una carpeta que ya estaba. */

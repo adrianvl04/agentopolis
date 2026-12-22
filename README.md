@@ -9,6 +9,7 @@
 - 📋 **Panel en directo**: *Agentes activos*, *Tareas en curso* con progreso, y registro de actividad.
 - 🗂️ **Una pestaña por proyecto**: todas las conversaciones de una carpeta van juntas. Cambias de proyecto con un clic.
 - ⌨️ **Tu CLI completo dentro**: una terminal integrada con Claude Code, Codex o Gemini, con sus modos, modelos, `/resume`, permisos y planes.
+- 📌 **Tablón de tareas** (opcional): escribes lo que hay que hacer y los agentes lo van sacando solos. Iris decide a qué proyecto va, y tú recibes una rama lista para revisar.
 - 🤝 **Varios proveedores**: cada sesión se ve con su etiqueta (Claude, Codex o Gemini). Cada CLI usa su propia cuenta; la oficina no guarda ni ve credenciales.
 - 🎨 **Tu propia oficina**: la primera vez eliges nombre, logo y estilo.
 - 🔒 **Local y sin puertos**: no hay servidor http. La página se carga del disco y los hooks hablan con la aplicación por una tubería de Windows que solo admite eventos visuales: desde fuera de la ventana no se puede escribir a Claude. La oficina no carga nada de internet; Claude Code se conecta a Anthropic como siempre.
@@ -19,7 +20,7 @@
 - Al menos uno de estos CLI, con tu propia cuenta:
   - [Claude Code](https://claude.com/claude-code): CLI o extensión del IDE (VS Code, Antigravity, Cursor…).
   - [Codex CLI](https://developers.openai.com/codex): `npm i -g @openai/codex`.
-  - [Gemini CLI](https://geminicli.com): `npm i -g @google/gemini-cli`.
+  - [Gemini CLI](https://geminicli.com): `npm i -g @google/gemini-cli`. Según su web, desde el 18 de junio de 2026 ya no admite cuentas gratuitas ni de Google One: hace falta una clave de API u otra cuenta.
 - **Node.js 18+**, y **Git** en el PATH.
 - **Windows 10/11 de 64 bits** con WebView2 (viene con Windows 11 y con Edge).
 
@@ -94,6 +95,36 @@ Descarga WebView2 SDK y `node-pty` con la versión fijada, compila la ventana co
 - Al cerrar la ventana se cierra todo. Las conversaciones siguen disponibles en **Retomar otra**.
 - Si algo falla, mira `~/.claude/agentopolis/app.log`.
 
+## Tablón: agentes que trabajan solos
+
+Es opcional. Si no lo usas, todo funciona como siempre: la cola está parada hasta que pulsas **Iniciar**, también cada vez que abres la oficina.
+
+1. Pulsa **Tablón** y, en **Ajustes**, marca los proyectos donde los agentes pueden trabajar solos. Tienen que ser repositorios git con algún commit.
+2. Si quieres que Iris pueda crear proyectos, elige en qué carpeta.
+3. Escribe tareas y pulsa **Iniciar**. Se hacen de una en una.
+
+Con cada tarea:
+
+- Iris decide a qué proyecto pertenece. Si no está claro, te lo pregunta.
+- El trabajo se hace en una copia del último commit: no toca tu carpeta, y no ve lo que tengas sin guardar en git.
+- Un agente hace el plan, otro lo ejecuta y otro lo revisa, con un máximo de 2 correcciones.
+- A tu proyecto llega una rama `oficina/…`. **Integrar** la fusiona en tu rama actual, **Subir a GitHub** la sube y abre la página del pull request, y **Descartar** la borra.
+
+**Pausar** acaba la tarea en marcha y no empieza otra. **Parar ahora** la interrumpe y conserva lo hecho para continuar después. La cola también se para tras 3 fallos seguidos.
+
+### Quién piensa, quién ejecuta y quién revisa
+
+En **Ajustes** eliges un CLI para cada papel y cuáles lo sustituyen. Si uno llega a su límite de uso, sigue el siguiente con el mismo plan y los mismos cambios. Cuando no queda ninguno, la cola se para. Solo salen los que tengas instalados.
+
+Codex y Gemini son **experimentales** en el tablón: están hechos según su documentación, pero sin probar con una cuenta real. Con Gemini, al ejecutar solo se aprueban cambios en ficheros, así que no puede pasar los tests.
+
+### Antes de dejarlos solos
+
+- **Gastan tu cuota.** No hay límite de tareas, y la cuota es la misma que usas a mano.
+- **La copia no es una jaula.** Claude trabaja en su modo automático, que bloquea acciones peligrosas, pero se ejecuta con tu usuario de Windows y puede llegar a otras carpetas y a internet. Se le deniegan `git push`, `git remote` y `gh`, y no lleva tus conectores, pero eso reduce el riesgo, no lo elimina.
+- **Mira los cambios antes de integrarlos.** La oficina avisa si tocan ficheros que otros programas ejecutan solos, como `.husky` o `.vscode`.
+- Solo trabajan con la oficina abierta y el PC encendido y sin suspender.
+
 ## Personalizar
 
 | Qué | Cómo |
@@ -157,8 +188,8 @@ Claude Code / Codex / Gemini ──hooks──▶ office/hook.js --provider=… 
 ## Seguridad y privacidad
 
 - **Nada de tu cuenta**: la oficina no lee credenciales (`~/.claude/.credentials.json`, `~/.codex/auth.json`…). Cada CLI se conecta a su proveedor como siempre, con la cuenta de quien lo usa.
-- **Nada sale del equipo**: no hay servidor ni peticiones de red. La página solo carga archivos locales (CSP `default-src 'none'`).
-- **Lo que se guarda, solo en tu PC** (`~/.claude/agentopolis/`): `state.json` con las salas recientes (primeros 400 caracteres de cada petición, descripciones de las tareas y rutas de los proyectos), `projects.json`, `office.json` y el nombre aleatorio de la tubería. Las salas inactivas se borran a las 12 horas.
+- **La oficina no manda nada fuera por su cuenta**: no hay servidor ni peticiones de red, salvo **Subir a GitHub** en el tablón, cuando lo pulsas. La página solo carga archivos locales (CSP `default-src 'none'`).
+- **Lo que se guarda, solo en tu PC** (`~/.claude/agentopolis/`): `state.json` con las salas recientes (primeros 400 caracteres de cada petición, descripciones de las tareas y rutas de los proyectos), `projects.json`, `office.json`, el nombre aleatorio de la tubería y, si usas el tablón, `tasks.json` (tareas, planes y resúmenes) y las copias de trabajo en `work/`, que se borran al entregar cada tarea. Las salas inactivas se borran a las 12 horas.
 - **Qué cambia el instalador**, siempre con copia `.bak-<fecha>` y escritura atómica:
   - `~/.claude/settings.json`: `extraKnownMarketplaces` y `enabledPlugins`.
   - `~/.claude/plugins/`: `known_marketplaces.json`, `installed_plugins.json`, el clon en `marketplaces/` y la copia en `cache/`.

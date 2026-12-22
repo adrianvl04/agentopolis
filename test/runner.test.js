@@ -16,7 +16,7 @@ const REPLIES = {
 
 // replies: por fase, una respuesta, una lista (una por llamada) o una función
 function setup({ replies = {}, tasks = ['Añade un saludo'], roles, files = ['a.js'], newProject = async () => null, installed = ['claude', 'codex'] } = {}) {
-  let board = tasks.reduce((acc, t) => b.addTask(acc, t), b.createBoard({ roles }));
+  let board = tasks.reduce((acc, t) => b.addTask(acc, t), b.createBoard({ roles, enabled: [PROJECT.key, 'web'] }));
   const calls = [], copies = new Set(), delivered = [];
   const all = { ...REPLIES, ...replies };
   const runner = createRunner({
@@ -27,8 +27,8 @@ function setup({ replies = {}, tasks = ['Añade un saludo'], roles, files = ['a.
     workspace: {
       dirOf: id => `W:\\${id}`, exists: id => copies.has(id),
       prepare: async id => { copies.add(id); return { base: 'b', branch: `oficina/${id}` }; },
-      snapshot: async () => ({ files, diff: 'diff' }),
-      deliver: async id => { delivered.push(id); copies.delete(id); },
+      snapshot: async () => ({ files, diff: 'diff', sensitive: [] }),
+      deliver: async id => { delivered.push(id); copies.delete(id); return 'tip'; },
       remove: async id => { copies.delete(id); }
     },
     launch: job => {
@@ -39,7 +39,7 @@ function setup({ replies = {}, tasks = ['Añade un saludo'], roles, files = ['a.
       return typeof reply === 'function' ? reply(job) : { done: Promise.resolve(reply), kill() {} };
     }
   });
-  return { runner, calls, delivered, copies, board: () => board, task: () => board.tasks[0], phases: () => calls.map(c => c.phase) };
+  return { runner, calls, delivered, copies, board: () => board, set: next => { board = next; }, task: () => board.tasks[0], phases: () => calls.map(c => c.phase) };
 }
 
 test('una tarea se clasifica, se planifica, se hace, se revisa y se entrega', async () => {
@@ -165,4 +165,30 @@ test('un CLI recibe el prompt por stdin, y si se queda callado se cierra', async
   assert.equal(echo.stdout, 'año "ñ" & %PATH%');
   const stuck = await runCli({ ...base, args: ['-e', 'setInterval(()=>{},1000)'], prompt: '', silenceMs: 300 }).done;
   assert.equal(stuck.stuck, true);
+});
+
+test('si falla la revisión, al reintentar no se repite lo ya hecho', async t => {
+  t.mock.method(console, 'error', () => {});
+  const s = setup({ replies: { Revisar: [{ ok: false, text: 'roto', limited: false }, REPLIES.Revisar] } });
+  await s.runner.start();
+  assert.equal(s.task().status, 'fallida');
+  s.set(b.retryTask(s.board(), s.task().id));
+  await s.runner.start();
+  assert.deepEqual(s.phases(), ['Clasificar', 'Planificar', 'Ejecutar', 'Revisar', 'Revisar']);
+  assert.equal(s.task().status, 'lista');
+});
+
+test('en un proyecto desactivado no se trabaja aunque la tarea ya estuviera asignada', async t => {
+  t.mock.method(console, 'error', () => {});
+  const s = setup();
+  s.set(b.setEnabled(b.updateTask(s.board(), s.task().id, { project: PROJECT }), PROJECT.key, false));
+  await s.runner.start();
+  assert.equal(s.calls.length, 0);
+  assert.match(s.task().error, /Ajustes/);
+});
+
+test('una clasificación mal formada pregunta en vez de fallar', async () => {
+  const s = setup({ replies: { Clasificar: ok({ question: '', tasks: [null, { project: 1 }] }) } });
+  await s.runner.start();
+  assert.equal(s.task().status, 'necesita-respuesta');
 });

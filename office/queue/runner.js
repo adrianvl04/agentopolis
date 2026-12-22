@@ -4,6 +4,7 @@
 
 const prompts = require('./prompts');
 const { nextTask, findTask, updateTask, splitTask } = require('./board');
+const { WorkspaceError } = require('./workspace');
 
 const MAX_ROUNDS = 2; // correcciones que puede pedir la revisión
 const MAX_FAILURES = 3; // fallos seguidos que paran la cola
@@ -13,6 +14,8 @@ const MAX_REPORT = 4000;
 class Stopped extends Error {}
 /** Ningún CLI de ese papel puede seguir: la tarea espera tal como está. */
 class NoCli extends Error {}
+
+const validPart = t => !!t && Number.isInteger(t.project) && typeof t.title === 'string' && !!t.title.trim() && typeof t.detail === 'string';
 
 /**
  * @param {object} deps
@@ -75,10 +78,11 @@ function createRunner({ getBoard, setBoard, launch, workspace, projects, newProj
     const text = task(own.id).text;
     const { data } = await ask(own, 'think', { kind: 'ask', schema: prompts.SCHEMAS.triage, prompt: prompts.triage(text, list), phase: 'Clasificar' });
     const waitFor = (question, extra = {}) => patch(own.id, { status: 'necesita-respuesta', question, ...extra });
-    const found = Array.isArray(data.tasks) ? data.tasks.slice(0, prompts.MAX_PARTS) : [];
+    const found = (Array.isArray(data.tasks) ? data.tasks : []).filter(validPart).slice(0, prompts.MAX_PARTS);
     if (!found.length) { waitFor(String(data.question || '').trim() || '¿En qué proyecto hay que hacerla?'); return; }
     if (found.some(t => t.project !== 0 && !list[t.project - 1])) { waitFor('No sé a qué proyecto pertenece. ¿Cuál es?'); return; }
     const places = await resolveProjects(own, found, list);
+    checkStopped(own);
     if (!places) { waitFor('Hace falta un proyecto nuevo. Elige en qué carpeta se crean.', { needsFolder: true }); return; }
     const parts = found.map((t, i) => ({
       title: String(t.title).slice(0, 80),
@@ -118,6 +122,8 @@ function createRunner({ getBoard, setBoard, launch, workspace, projects, newProj
   }
 
   async function work(own) {
+    const { key, name } = task(own.id).project;
+    if (!getBoard().enabled.includes(key)) throw new Error(`Los agentes no pueden trabajar en ${name}: no está marcado en Ajustes.`);
     if (!task(own.id).plan || !workspace.exists(own.id)) await makePlan(own);
     let changes, finished = false;
     while (!finished) {
@@ -127,9 +133,9 @@ function createRunner({ getBoard, setBoard, launch, workspace, projects, newProj
       finished = await doReview(own, changes);
     }
     const { project, branch } = task(own.id);
-    if (changes.files.length) await workspace.deliver(own.id, project.cwd, branch);
-    else await workspace.remove(own.id);
-    patch(own.id, { status: 'lista', files: changes.files, branch: changes.files.length ? branch : null });
+    const { files, sensitive } = changes;
+    const tip = files.length ? await workspace.deliver(own.id, project.cwd, branch) : await workspace.remove(own.id).then(() => null);
+    patch(own.id, { status: 'lista', files, sensitive, tip, branch: files.length ? branch : null });
   }
 
   function pause(text = null) {
@@ -146,12 +152,14 @@ function createRunner({ getBoard, setBoard, launch, workspace, projects, newProj
       return;
     }
     console.error(`Tarea ${own.id}: ${err.stack}`);
-    patch(own.id, { status: 'fallida', error: String(err.message).slice(0, MAX_ERROR) });
+    // si lo que falla es la propia copia, al reintentar se hace otra
+    patch(own.id, { status: 'fallida', error: String(err.message).slice(0, MAX_ERROR), ...(err instanceof WorkspaceError ? { plan: null } : {}) });
     failures += 1;
     if (failures >= MAX_FAILURES) pause(`Han fallado ${MAX_FAILURES} tareas seguidas. La cola se ha parado para no gastar de más.`);
   }
 
   async function runOne(id) {
+    if (!task(id)) return;
     const own = { id, stopped: false, kill: null };
     current = own;
     try {
