@@ -79,7 +79,16 @@ Después de instalar el plugin, crea la aplicación (ocupa unos 9 MB):
 node scripts/install-app.js
 ```
 
-Descarga WebView2 SDK y `node-pty` con la versión fijada, compila la ventana con el compilador que trae Windows y crea accesos directos en el escritorio y en Inicio. Para actualizarla, cierra la oficina y ejecútalo otra vez.
+Descarga WebView2 SDK y `node-pty` con la versión fijada, compila la ventana con el compilador que trae Windows y crea accesos directos en el escritorio y en Inicio.
+
+**Para actualizarla**, cierra la oficina y, en la carpeta del repositorio clonado:
+
+```bash
+git pull
+node scripts/install-app.js
+```
+
+Tus proyectos, tareas y ajustes se conservan. Si no tienes la carpeta, clónala primero: `git clone https://github.com/adrianvl04/agentopolis.git`.
 
 ## Uso
 
@@ -127,7 +136,7 @@ Sin git se admiten carpetas de hasta 500 MB y 20.000 ficheros. No se copian los 
 
 En **Ajustes** eliges un CLI para cada papel y cuáles lo sustituyen. Si uno llega a su límite de uso, sigue el siguiente con el mismo plan y los mismos cambios. Cuando no queda ninguno, la cola se para. Solo salen los que tengas instalados.
 
-Codex y Gemini son **experimentales** en la ventana General: están hechos según su documentación, pero sin probar con una cuenta real. Con Gemini, al ejecutar solo se aprueban cambios en ficheros, así que no puede pasar los tests.
+Codex y Gemini son **experimentales** en la ventana General: están hechos según su documentación, pero sin probar con una cuenta real. Con ellos, Iris tampoco puede cambiar ficheros, pero sí leerlos; con Claude no tiene ninguna herramienta. Con Gemini, al ejecutar solo se aprueban cambios en ficheros, así que no puede pasar los tests.
 
 ### Antes de dejarlos solos
 
