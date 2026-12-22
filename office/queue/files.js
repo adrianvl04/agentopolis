@@ -10,23 +10,26 @@ const MAX_FILES = 20000;
 const MAX_BYTES = 500 * 1024 * 1024;
 // se pueden volver a generar o son de otra herramienta: ni se copian ni se devuelven
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__', '.tox', '.pytest_cache', '$recycle.bin', 'system volume information']);
-const SKIP_FILES = /^(\.git|~\$.*|desktop\.ini|thumbs\.db|\.ds_store)$/i;
+const SKIP_FILES = /^(\.git|~\$.*|desktop\.ini|thumbs\.db|\.ds_store|\.oficina-[0-9a-f]+\.tmp)$/i;
+// Windows no sabe tratar estos nombres como un fichero normal
+const ODD_NAME = /[. ]$|:|^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i;
 
 const inside = (root, rel) => path.join(root, ...rel.split('/'));
 
 /**
  * Ficheros de una carpeta, con la ruta relativa separada por «/». Los enlaces no se siguen: llevarían a otra carpeta.
- * @returns {Promise<{ files: { rel: string, size: number }[], links: string[] }>}
+ * @returns {Promise<{ files: { rel: string, size: number }[], links: string[], odd: string[] }>}
  */
 async function walk(root) {
-  const files = [], links = [], pending = [''];
+  const files = [], links = [], odd = [], pending = [''];
   let bytes = 0;
   while (pending.length) {
     const dir = pending.pop();
     const entries = await fs.promises.readdir(inside(root, dir), { withFileTypes: true });
     for (const e of entries) {
       const rel = dir ? `${dir}/${e.name}` : e.name;
-      if (e.isSymbolicLink()) links.push(rel);
+      if (ODD_NAME.test(e.name)) odd.push(rel);
+      else if (e.isSymbolicLink()) links.push(rel);
       else if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name.toLowerCase())) pending.push(rel); }
       else if (e.isFile() && !SKIP_FILES.test(e.name)) {
         const { size } = await fs.promises.stat(inside(root, rel));
@@ -38,7 +41,7 @@ async function walk(root) {
       }
     }
   }
-  return { files, links };
+  return { files, links, odd };
 }
 
 /** Huella de un fichero, o null si no existe. */

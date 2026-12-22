@@ -206,3 +206,12 @@ test('sin git, quien solo mira va en otra copia y el resultado espera a que se g
   assert.deepEqual([at('Planificar'), at('Ejecutar'), at('Revisar')], [['write', true], ['write', false], ['write', true]]);
   assert.deepEqual([s.task().status, s.task().branch, s.task().mode, s.copies.size], ['lista', null, 'folder', 1]);
 });
+
+test('cuando se acaban las tareas, una nueva vuelve a esperar a Iniciar', async () => {
+  const s = setup();
+  await s.runner.start();
+  assert.equal(s.runner.status().running, false);
+  s.set(b.addTask(s.board(), 'Otra', { project: PROJECT }));
+  await s.runner.wake();
+  assert.equal(s.board().tasks[1].status, 'pendiente');
+});

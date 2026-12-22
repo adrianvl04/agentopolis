@@ -76,3 +76,8 @@ test('los papeles solo admiten CLI conocidos y la revisión se puede quitar', ()
   const { roles } = b.setRoles(b.createBoard(null), { think: ['otro'], build: ['codex', 'codex', 'claude'], review: [] });
   assert.deepEqual(roles, { think: ['claude'], build: ['codex', 'claude'], review: [] });
 });
+
+test('una tarea antigua que esperaba carpeta conserva su botón', () => {
+  const old = { id: 'aaaaaaaa', text: 'x', title: 'x', status: 'necesita-respuesta', project: null, newName: 'web', needsFolder: true };
+  assert.equal(b.createBoard({ tasks: [old] }).tasks[0].needs, 'folder');
+});

@@ -25,7 +25,7 @@ function createCopies(root, backups) {
     snapshot: (id, base, message) => kind(id).snapshot(id, base, message),
     /** @returns {Promise<string | null>} el commit entregado, o null si espera en la copia */
     deliver: (id, cwd, branch) => (branch ? copies.deliver(id, cwd, branch) : Promise.resolve(null)),
-    reader: folders.reader, save: folders.save, undo: folders.undo, forget: folders.forget
+    reader: folders.reader, save: folders.save, undo: folders.undo, forget: folders.forget, hasBackup: folders.hasBackup, backupOf: folders.backupOf
   };
 }
 

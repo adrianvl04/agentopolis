@@ -27,21 +27,28 @@ function note(className, text) {
   return el;
 }
 
+// lo último siempre a la vista, salvo que el usuario haya subido a leer; también al volver a General o cambiar el tamaño
+let pinned = true, size = '';
+const sizeNow = () => `${list.clientWidth}x${list.clientHeight}`;
+const toEnd = () => { list.scrollTop = list.scrollHeight; };
+list.onscroll = () => {
+  if (sizeNow() !== size) return; // lo ha movido el cambio de tamaño, no el usuario
+  pinned = list.scrollHeight - list.scrollTop - list.clientHeight < NEAR_END_PX;
+};
+new ResizeObserver(() => { size = sizeNow(); if (pinned) toEnd(); }).observe(list);
+
 let sign = null;
 function render(chat) {
   const next = JSON.stringify(chat);
   if (next === sign) return; // el tablón avisa a menudo: no se toca lo que se esté leyendo o copiando
-  const first = sign === null, atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < NEAR_END_PX;
-  const mine = chat.length && chat.at(-1).from === 'tu';
+  if (chat.length && chat.at(-1).from === 'tu') pinned = true;
   sign = next;
   const waiting = chat.some(m => m.status === 'espera');
   list.replaceChildren(...(chat.length ? chat.map(bubble) : [note('empty', 'Cuéntale a Iris qué necesitas: ella lo apunta y lo reparte entre los agentes. También puedes preguntarle cómo va todo.')]),
     ...(waiting ? [note('thinking', 'Iris está pensando…')] : []));
-  if (first || atEnd || mine) list.scrollTop = list.scrollHeight;
+  if (pinned) toEnd();
 }
 on('board', m => render(m.board.chat));
-// con la ventana General oculta la lista no tiene altura: al mostrarla se va al final
-new ResizeObserver(() => { if (sign && !list.dataset.seen && list.clientHeight) { list.dataset.seen = '1'; list.scrollTop = list.scrollHeight; } }).observe(list);
 
 $('#chatForm').onsubmit = e => {
   e.preventDefault();

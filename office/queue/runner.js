@@ -55,6 +55,7 @@ function createRunner({ getBoard, setBoard, launch, workspace, newProject, onSta
     const { mode } = await workspace.prepare(own.id, t.project.cwd, t.title);
     checkStopped(own);
     const r = await ask(own, 'build', { kind: 'write', prompt: prompts.consult(t.text, mode), cwd: workspace.dirOf(own.id), phase: 'Consultar' });
+    if (!r.text.trim()) throw new Error('El agente ha terminado sin contestar.');
     patch(own.id, { status: 'respondida', summary: r.text.slice(0, MAX_REPORT), by: { build: r.by } });
     await workspace.remove(own.id).catch(err => console.error(`No se puede borrar la copia ${own.id}: ${err.message}`));
   }
@@ -70,8 +71,8 @@ function createRunner({ getBoard, setBoard, launch, workspace, newProject, onSta
     const question = String(data.question || '').trim();
     if (question && canAsk) {
       patch(own.id, { asked: asked + 1 });
+      await workspace.remove(own.id).catch(err => console.error(`No se puede borrar la copia ${own.id}: ${err.message}`));
       setBoard(b => askUser(b, own.id, question));
-      await workspace.remove(own.id);
       return false;
     }
     if (!String(data.plan || '').trim()) throw new Error('El CLI no ha dado ningún plan.');
@@ -126,9 +127,9 @@ function createRunner({ getBoard, setBoard, launch, workspace, newProject, onSta
       finished = await doReview(own, changes);
     }
     const { project, branch } = task(own.id);
-    const { files, sensitive, changes: detail = null } = changes;
+    const { files, sensitive, changes: detail = null, print = null } = changes;
     const tip = files.length ? await workspace.deliver(own.id, project.cwd, branch) : await workspace.remove(own.id).then(() => null);
-    patch(own.id, { status: 'lista', files, sensitive, detail, tip, branch: files.length ? branch : null });
+    patch(own.id, { status: 'lista', files, sensitive, detail, print, tip, branch: files.length ? branch : null });
   }
 
   function pause(text = null) {
@@ -167,6 +168,8 @@ function createRunner({ getBoard, setBoard, launch, workspace, newProject, onSta
     looping = true;
     try {
       for (let t = nextTask(getBoard()); running && t; t = nextTask(getBoard())) await runOne(t.id);
+      // terminado todo, lo siguiente vuelve a esperar a Iniciar; si hay preguntas, al contestarlas se sigue
+      if (!getBoard().tasks.some(t => t.status === 'necesita-respuesta')) running = false;
     } finally { looping = false; refresh(); }
   }
 

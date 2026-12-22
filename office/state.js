@@ -189,7 +189,7 @@ function createState({ saved, getTeams, getAgentConfig }) {
           };
           room.agents[id] = a;
           pruneAgents(room);
-          room.iris.status = 'repartiendo';
+          if (!(room.board && room.iris.status === 'pensando')) room.iris.status = 'repartiendo'; // en General sigue contestando
           log(room, `Iris asigna a ${a.name} (${type}): ${a.description}`);
         } else if (fromSub) {
           fromSub.tools += 1;

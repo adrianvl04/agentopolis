@@ -37,7 +37,7 @@ const CLOSED = 'La oficina se cerró a mitad.';
 function createBoard(saved) {
   const s = saved && typeof saved === 'object' ? saved : {};
   // antes de que Iris contestara, las tareas se guardaban sin clasificar: pasan a ser mensajes para ella
-  const all = (Array.isArray(s.tasks) ? s.tasks : []).map(t => (t && t.status === 'clasificando' ? { ...t, status: 'pendiente' } : t)).filter(validTask);
+  const all = (Array.isArray(s.tasks) ? s.tasks : []).map(t => (t && t.status === 'clasificando' ? { ...t, status: 'pendiente' } : t && t.needsFolder ? { ...t, needsFolder: undefined, needs: 'folder' } : t)).filter(validTask);
   const placed = t => !!t.project || !!t.newName;
   const chat = [
     ...(Array.isArray(s.chat) ? s.chat : []).filter(validMessage).map(m => (m.status === 'espera' ? { ...m, status: 'fallido', error: CLOSED } : m)),

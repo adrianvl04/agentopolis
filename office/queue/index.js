@@ -24,7 +24,12 @@ const READMES = ['README.md', 'readme.md', 'README.txt', 'README'];
 /** Principio del README: ayuda a Iris a saber de qué va cada proyecto. */
 function aboutProject(cwd) {
   for (const f of READMES) {
-    try { return fs.readFileSync(path.join(cwd, f), 'utf8').trim().slice(0, ABOUT_CHARS); } catch { /* prueba con el siguiente */ }
+    const file = path.join(cwd, f);
+    try {
+      if (!fs.lstatSync(file).isFile()) continue; // un enlace llevaría a un fichero de otro sitio
+      const fd = fs.openSync(file, 'r'), buf = Buffer.alloc(ABOUT_CHARS * 2);
+      try { return buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, 0)).trim().slice(0, ABOUT_CHARS); } finally { fs.closeSync(fd); }
+    } catch { /* prueba con el siguiente */ }
   }
   return '';
 }
@@ -84,12 +89,13 @@ function createQueue({ data, env, emit, projects, addProject, show }) {
     const provider = providers.get(cli);
     const exe = provider && provider.headless ? provider.findBinary(os.homedir(), env) : null;
     if (!exe) return null;
-    fs.mkdirSync(work, { recursive: true });
+    const place = cwd || path.join(work, 'iris'); // Iris, en una carpeta vacía
+    fs.mkdirSync(place, { recursive: true });
     const term = randomUUID();
     if (!task) stage.hide(term); // es Iris contestando: ya se la ve en su mesa
     const cmd = providers.launch(exe, provider.headless(kind, { schema }), env);
     const input = schema && provider.withSchema ? provider.withSchema(prompt, schema) : prompt;
-    const run = runCli({ ...cmd, cwd: cwd || work, env: cleanEnv(env, term, provider.env), prompt: input });
+    const run = runCli({ ...cmd, cwd: place, env: cleanEnv(env, term, provider.env), prompt: input });
     if (task) stage.enter(term, { phase, title: task.title });
     if (task) setBoard(b => boards.updateTask(b, task.id, { proc: { pid: run.pid, at: Date.now() } }));
     const done = run.done.then(({ stdout, stderr, stuck }) => {
@@ -161,10 +167,14 @@ function createQueue({ data, env, emit, projects, addProject, show }) {
   });
   const save = id => decide(id, async task => {
     if (!savable(task)) return;
-    const other = await workspace.save(id, task.project.cwd, task.files);
-    if (!other) { setBoard(b => boards.updateTask(b, id, { status: 'guardada' })); return; }
-    setBoard(b => boards.updateTask(b, id, { files: other.files, detail: other.changes, sensitive: other.sensitive }));
-    fail('Los ficheros de la copia han cambiado desde la revisión. Mira la lista nueva y vuelve a pulsar Guardar.', id);
+    const other = await workspace.save(id, task.project.cwd, task.print);
+    if (other) {
+      setBoard(b => boards.updateTask(b, id, other));
+      fail('Algo de la copia ha cambiado desde que se revisó. Míralo con «Abrir la copia» y vuelve a pulsar Guardar.', id);
+      return;
+    }
+    setBoard(b => boards.updateTask(b, id, { status: 'guardada' })); // antes de borrar la copia, por si se cierra aquí
+    await workspace.remove(id).catch(err => console.error(`No se puede borrar la copia ${id}: ${err.message}`));
   });
   const undo = id => decide(id, async task => {
     if (task.status !== 'guardada') return;
@@ -177,10 +187,14 @@ function createQueue({ data, env, emit, projects, addProject, show }) {
   });
   const remove = id => decide(id, async task => {
     await settled;
+    // un guardado que se cortó a mitad: antes de olvidarlo, la carpeta vuelve a como estaba
+    const half = task.status === 'lista' && workspace.hasBackup(id);
+    const undone = !half || await workspace.undo(id).then(() => true, () => false);
     const gone = !ready(task) || await git.discard(task.project.cwd, task.branch, task.tip);
     setBoard(b => boards.removeTask(b, id)); // antes de esperar al disco, para que la cola no la coja
     await workspace.remove(id);
-    await workspace.forget(id);
+    if (undone) await workspace.forget(id);
+    else fail(`Algún fichero se quedó a medio guardar y no se ha podido deshacer. Lo que había está en ${workspace.backupOf(id)}.`);
     if (!gone) fail(`La rama ${task.branch} tiene commits posteriores a los del agente, así que se conserva en el proyecto.`);
   });
 

@@ -20,6 +20,6 @@ export function showGeneral(on) {
   $('#tasksTitle').textContent = on ? 'Tareas' : 'Tareas en curso';
   $('#openBoard').classList.toggle('on', on);
   $('#openBoard').setAttribute('aria-pressed', String(on));
-  if (on) $('#chatText').focus();
   dispatchEvent(new Event('resize')); // la escena 3D se recoloca en el hueco nuevo
+  if (on) $('#chatText').focus();
 }

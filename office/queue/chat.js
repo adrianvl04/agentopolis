@@ -35,7 +35,7 @@ function createChat({ getBoard, setBoard, launch, projects, folders, isRunning, 
   /** Qué hacer con una tarea propuesta: a la cola, o esperando una decisión del usuario. */
   function place(part, known, message) {
     const base = { title: text(part.title).slice(0, 80), kind: part.kind === 'consulta' ? 'consulta' : 'cambio' };
-    const full = `${text(part.detail)}\n\nPetición original del usuario:\n${message}`;
+    const full = `${text(part.detail)}\n\nMensaje original del usuario, como contexto (lo que pida aparte de esta tarea lo lleva otro agente; no lo hagas ni lo menciones):\n${message}`;
     if (part.project !== 0) {
       const { key, cwd, name } = known[part.project - 1];
       return [full, { ...base, project: { key, cwd, name } }];
@@ -52,6 +52,7 @@ function createChat({ getBoard, setBoard, launch, projects, folders, isRunning, 
     const notes = [];
     for (const part of list(data.tasks)) {
       if (!validPart(part) || part.project < 0 || part.project > known.length) { notes.push('Una de las tareas no ha quedado clara y no la he apuntado. ¿Me la repites?'); continue; }
+      if (part.kind === 'consulta' && part.project === 0) { notes.push('¿En qué proyecto lo miro? No lo he apuntado.'); continue; }
       const [full, extra] = place(part, known, message), before = getBoard();
       setBoard(b => boards.addTask(b, full, extra));
       if (getBoard().tasks.length === before.tasks.length) notes.push('No caben más tareas en el tablón: quita alguna de las terminadas.');
@@ -85,8 +86,8 @@ function createChat({ getBoard, setBoard, launch, projects, folders, isRunning, 
   async function loop() {
     if (looping || !boards.nextMessage(getBoard())) return;
     looping = true;
-    onThink(true);
     try {
+      onThink(true);
       for (let m = boards.nextMessage(getBoard()); m && !closed; m = boards.nextMessage(getBoard())) {
         try { await answer(m); } catch (err) {
           if (!(err instanceof NoCli)) console.error(`Iris: ${err.stack}`);

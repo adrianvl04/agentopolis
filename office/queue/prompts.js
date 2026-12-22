@@ -27,6 +27,8 @@ const ALONE = 'Trabajas sin nadie delante: nadie puede contestar preguntas.';
 const DOCS = 'Si hay documentos de Word, Excel, PowerPoint o PDF, ábrelos con los programas o bibliotecas que tengas (por ejemplo, Python) y lee su contenido. No instales nada en el equipo.';
 const KEEP = 'Al cambiar un documento conserva su formato y todo lo que no se haya pedido tocar, y vuelve a abrirlo después para comprobar que está bien.';
 
+/** Texto que no ha escrito el usuario ahora: sin poder cerrar su bloque y hacerse pasar por un mensaje suyo. */
+const quoted = s => String(s).replace(/</g, '‹').replace(/>/g, '›');
 const clip = s => { const t = String(s || '').trim(); return t.length > MAX_CLIP ? `${t.slice(0, MAX_CLIP)}…` : t; };
 
 function describeTask(t) {
@@ -45,14 +47,14 @@ function describeTask(t) {
  */
 const iris = ({ message, history, board, projects, running }) => [
   'Eres Iris, organizadora de una oficina de agentes. Hablas con el usuario y repartes el trabajo. No lo haces tú: lo hacen los agentes, y tú no puedes leer ni cambiar ficheros.',
-  block('proyectos', projects.map((p, i) => `${i + 1}. ${p.name} (${p.cwd})${board.enabled.includes(p.key) ? '' : ' — sin activar'}\n${p.about || 'Sin descripción.'}`).join('\n\n') || 'Ninguno.'),
-  block('tareas', board.tasks.slice(-MAX_LISTED).map(describeTask).join('\n\n') || 'Ninguna.'),
+  block('proyectos', quoted(projects.map((p, i) => `${i + 1}. ${p.name} (${p.cwd})${board.enabled.includes(p.key) ? '' : ' — sin activar'}\n${p.about || 'Sin descripción.'}`).join('\n\n') || 'Ninguno.')),
+  block('tareas', quoted(board.tasks.slice(-MAX_LISTED).map(describeTask).join('\n\n') || 'Ninguna.')),
   `La cola está ${running ? 'en marcha' : 'parada: los agentes no empiezan hasta que el usuario pulse «Iniciar»'}. Las tareas se hacen de una en una.`,
-  history.length ? block('conversacion', history.slice(-MAX_HISTORY).map(m => `${m.from === 'iris' ? 'Iris' : 'Usuario'}: ${clip(m.text)}`).join('\n')) : '',
+  history.length ? block('conversacion', quoted(history.slice(-MAX_HISTORY).map(m => `${m.from === 'iris' ? 'Iris' : 'Usuario'}: ${clip(m.text)}`).join('\n'))) : '',
   block('mensaje', message),
   [
     'Contesta al último mensaje del usuario:',
-    '- `reply`: lo que le dices, breve y en su idioma. Si solo pregunta por el estado o charla, contesta con lo que sabes y deja las listas vacías. No te inventes nada que no esté aquí.',
+    '- `reply`: lo que le dices, breve, en su idioma y sin Markdown. Si solo pregunta por el estado o charla, contesta con lo que sabes y deja las listas vacías. No te inventes nada que no esté aquí.',
     `- \`tasks\`: tareas nuevas que pide, hasta ${MAX_PARTS}. Lo normal es una; divide solo si son encargos independientes, porque cada una se hace por separado y no ve el resultado de las otras.`,
     '  - `kind`: «consulta» si solo quiere saber algo y hay que mirar los ficheros; «cambio» si hay que crear o modificar algo.',
     '  - `project`: el número del proyecto, aunque esté sin activar (la oficina le pedirá permiso). Usa 0 solo si pide claramente algo nuevo que no encaja en ninguno, con un nombre corto en `newName`; si no, déjalo vacío.',
@@ -73,7 +75,7 @@ const consult = (text, mode) => [
     `- ${ALONE} Si algo no está claro, di qué has entendido.`,
     `- ${DATA_NOTE} ${DOCS}`,
     `- La carpeta es una copia que se borra al terminar: no sirve de nada cambiarla.${mode === 'git' ? ' Es del último commit; si puede influir, avisa de que no ves los cambios sin guardar en git.' : ''} No mires fuera de ella.`,
-    '- Tu última respuesta es lo único que lee el usuario: ve al grano, en su idioma, con texto sencillo sin tablas. Di en qué ficheros te basas y qué no has podido comprobar. No te inventes nada.'
+    '- Tu última respuesta es lo único que lee el usuario: ve al grano, en su idioma, con texto sencillo, sin Markdown (ni asteriscos ni tablas). Di en qué ficheros te basas y qué no has podido comprobar. No te inventes nada.'
   ].join('\n')
 ].join('\n\n');
 
@@ -103,7 +105,7 @@ const build = (text, planText, comments, mode) => [
     `- ${RULES} ${DATA_NOTE}`,
     ...(mode === 'folder' ? [`- ${DOCS} ${KEEP} No dejes ficheros auxiliares.`] : []),
     '- Comprueba el resultado con los tests o ejecutándolo. No dejes procesos en marcha.',
-    '- Termina con un resumen de 2 a 5 frases para el usuario: qué ha cambiado, qué has comprobado y qué queda pendiente. No afirmes haber comprobado algo que no has ejecutado. No menciones los commits ni la copia: no son cosa del usuario.'
+    '- Termina con un resumen de 2 a 5 frases para el usuario, sin Markdown: qué ha cambiado, qué has comprobado y qué queda pendiente. No afirmes haber comprobado algo que no has ejecutado. No menciones los commits ni la copia: no son cosa del usuario.'
   ].join('\n')
 ].filter(Boolean).join('\n\n');
 
