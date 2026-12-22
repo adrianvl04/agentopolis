@@ -94,4 +94,14 @@ const jsonLines = out => String(out).split('\n').flatMap(l => {
   try { const v = JSON.parse(l); return v && typeof v === 'object' ? [v] : []; } catch { return []; }
 });
 
-module.exports = { slimEvent, jsonLines, findIn, pathDirs, launch, resumeArgs, firstText, IS_WIN, AGENT_TOOLS };
+/** Para los CLI a los que la forma de la respuesta se les pide en las propias instrucciones. */
+const askJson = (prompt, schema) => `${prompt}\n\nResponde solo con un objeto JSON que cumpla este esquema, sin nada antes ni después:\n${JSON.stringify(schema)}`;
+
+/** El objeto JSON que hay en un texto, aunque venga dentro de un bloque de código, o null. */
+function findJson(txt) {
+  const s = String(txt), from = s.indexOf('{'), to = s.lastIndexOf('}');
+  if (from < 0 || to < from) return null;
+  try { return JSON.parse(s.slice(from, to + 1)); } catch { return null; }
+}
+
+module.exports = { slimEvent, jsonLines, askJson, findJson, findIn, pathDirs, launch, resumeArgs, firstText, IS_WIN, AGENT_TOOLS };

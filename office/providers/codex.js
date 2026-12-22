@@ -3,7 +3,7 @@
 'use strict';
 
 const path = require('path');
-const { slimEvent, findIn, pathDirs, resumeArgs, firstText, IS_WIN } = require('./common');
+const { slimEvent, findIn, pathDirs, resumeArgs, firstText, jsonLines, askJson, findJson, IS_WIN } = require('./common');
 
 const SPAWN_TOOLS = new Set(['spawn_agent', 'Agent']);
 const NAMES = IS_WIN ? ['codex.exe', 'codex.cmd'] : ['codex'];
@@ -24,6 +24,22 @@ function normalize(raw) {
   return slimEvent(ev, { agentInput, launchedId, asyncAgents: true });
 }
 
+// ---------- sin ventana, para el tablón ----------
+// Según la documentación de «codex exec»; sin probar todavía con una cuenta real.
+const SANDBOX = { ask: 'read-only', read: 'read-only', write: 'workspace-write' };
+// sin conectores: en una tarea sin nadie delante no deben usarse
+const headless = kind => ['exec', '--json', '--ephemeral', '--skip-git-repo-check', '-c', 'mcp_servers={}', '--sandbox', SANDBOX[kind], '-'];
+
+function parseResult(stdout) {
+  const events = jsonLines(stdout);
+  const said = events.filter(e => e.type === 'item.completed' && e.item && e.item.type === 'agent_message').pop();
+  const failed = events.filter(e => e.type === 'turn.failed' || e.type === 'error').pop();
+  const ok = events.some(e => e.type === 'turn.completed') && !events.some(e => e.type === 'turn.failed');
+  const text = String(ok ? (said && said.item.text) || '' : firstText(failed && failed.error && failed.error.message, failed && failed.message) || '');
+  // el aviso de límite no está documentado: lo que no se reconozca cuenta como fallo
+  return { ok, text, data: ok ? findJson(text) : null, limited: !ok && /usage limit|hit your .{0,40}limit/i.test(text), resetsAt: null };
+}
+
 module.exports = {
   id: 'codex',
   label: 'Codex',
@@ -32,5 +48,9 @@ module.exports = {
   normalize,
   // primero la carpeta global de npm, donde lo deja «npm i -g»; después el PATH
   findBinary: (home, env = process.env) => findIn([env.APPDATA && path.join(env.APPDATA, 'npm'), ...pathDirs(env)], NAMES),
-  argsFor: resumeArgs(['resume'], id => ['resume', id])
+  argsFor: resumeArgs(['resume'], id => ['resume', id]),
+  experimental: true,
+  headless,
+  parseResult,
+  withSchema: askJson
 };

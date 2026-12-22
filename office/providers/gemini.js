@@ -3,7 +3,7 @@
 'use strict';
 
 const path = require('path');
-const { slimEvent, findIn, pathDirs, resumeArgs, firstText, IS_WIN } = require('./common');
+const { slimEvent, findIn, pathDirs, resumeArgs, firstText, askJson, findJson, IS_WIN } = require('./common');
 
 const EVENTS = {
   SessionStart: 'SessionStart',
@@ -33,6 +33,20 @@ function normalize(raw) {
   return slimEvent({ ...raw, hook_event_name: name, ...(agent ? { tool_name: 'Agent', original_tool_name: raw.tool_name } : {}) }, { agentInput });
 }
 
+// ---------- sin ventana, para el tablón ----------
+// Según la documentación de Gemini CLI; sin probar todavía con una cuenta real. Al ejecutar solo se
+// aprueban los cambios en ficheros: los comandos (también los tests) se deniegan.
+const MODE = { ask: 'plan', read: 'plan', write: 'auto_edit' };
+const headless = kind => ['--output-format', 'json', '--approval-mode', MODE[kind], '--allowed-mcp-server-names', 'ninguno', '--skip-trust'];
+
+function parseResult(stdout) {
+  const r = findJson(stdout) || {};
+  const ok = typeof r.response === 'string' && !r.error;
+  const text = ok ? r.response : String((r.error && r.error.message) || '');
+  // el aviso de límite no está documentado: lo que no se reconozca cuenta como fallo
+  return { ok, text, data: ok ? findJson(text) : null, limited: !ok && /quota|RESOURCE_EXHAUSTED/i.test(text), resetsAt: null };
+}
+
 module.exports = {
   id: 'gemini',
   label: 'Gemini',
@@ -42,5 +56,9 @@ module.exports = {
   normalize,
   // primero la carpeta global de npm, donde lo deja «npm i -g»; después el PATH
   findBinary: (home, env = process.env) => findIn([env.APPDATA && path.join(env.APPDATA, 'npm'), ...pathDirs(env)], NAMES),
-  argsFor: resumeArgs(['--resume'], id => ['--resume', id])
+  argsFor: resumeArgs(['--resume'], id => ['--resume', id]),
+  experimental: true,
+  headless,
+  parseResult,
+  withSchema: askJson
 };

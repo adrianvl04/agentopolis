@@ -124,3 +124,25 @@ test('Claude: sin ventana no lleva conectores y solo puede escribir al ejecutar'
   assert.match(claude.headless('write').join(' '), /auto.*Bash\(git push \*\).*PowerShell\(git push \*\)/);
   assert.ok(claude.headless('read').includes('Read,Grep,Glob'));
 });
+
+test('Codex: sin ventana lee el prompt por stdin y solo escribe al ejecutar', () => {
+  const codex = require('../office/providers/codex');
+  assert.equal(codex.headless('write').at(-1), '-');
+  assert.deepEqual(['ask', 'read', 'write'].map(k => codex.headless(k).at(-2)), ['read-only', 'read-only', 'workspace-write']);
+  const out = (...events) => events.map(e => JSON.stringify(e)).join('\n');
+  const said = { type: 'item.completed', item: { type: 'agent_message', text: '```json\n{"plan":"P"}\n```' } };
+  assert.deepEqual(codex.parseResult(out(said, { type: 'turn.completed' })).data, { plan: 'P' });
+  const failed = message => codex.parseResult(out({ type: 'turn.failed', error: { message } }));
+  assert.deepEqual([failed('Usage limit reached').limited, failed('otra cosa').limited, failed('otra cosa').ok], [true, false, false]);
+  assert.equal(codex.parseResult('').ok, false);
+});
+
+test('Gemini: sin ventana no aprueba comandos y entiende respuestas y errores', () => {
+  const gemini = require('../office/providers/gemini');
+  assert.ok(gemini.headless('write').includes('auto_edit'));
+  assert.ok(!gemini.headless('write').includes('yolo'));
+  assert.deepEqual(gemini.parseResult(JSON.stringify({ response: '{"approved":true}', stats: {} })).data, { approved: true });
+  const bad = gemini.parseResult(JSON.stringify({ error: { message: 'Quota exceeded' } }));
+  assert.deepEqual([bad.ok, bad.limited], [false, true]);
+  assert.equal(gemini.parseResult('nada').ok, false);
+});
