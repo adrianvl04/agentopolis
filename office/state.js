@@ -77,6 +77,7 @@ function createState({ saved, getTeams, getAgentConfig }) {
     room.lastAt = Date.now();
     room.closed = false;
     if (room.iris.status === 'fuera') room.iris.status = 'esperando'; // sesión retomada
+    if (ev.board) room.board = true; // tarea del tablón
     if (ev.term) room.term = ev.term; // sesión lanzada desde la terminal de la oficina
     room.provider = ev.provider || room.provider || 'claude'; // salas guardadas antes de haber proveedores
     return room;

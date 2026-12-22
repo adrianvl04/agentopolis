@@ -103,3 +103,24 @@ test('no se buscan binarios en carpetas relativas ni de red', () => {
   const { findIn } = require('../office/providers/common');
   assert.equal(findIn(['.', 'node_modules', '\\\\equipo\\share'], ['package.json']), null);
 });
+
+test('Claude: el límite se reconoce por su aviso, no por cualquier error', () => {
+  const claude = require('../office/providers/claude');
+  const out = (...events) => events.map(e => JSON.stringify(e)).join('\n');
+  const failed = { type: 'result', subtype: 'success', is_error: true, result: 'Algo ha fallado' };
+  const info = status => ({ type: 'rate_limit_event', rate_limit_info: { status, resetsAt: 1000 } });
+  const rejected = claude.parseResult(out(info('rejected'), failed));
+  assert.deepEqual([rejected.limited, rejected.resetsAt], [true, 1000000]);
+  assert.equal(claude.parseResult(out(info('allowed'), failed)).limited, false);
+  assert.equal(claude.parseResult(out({ ...failed, result: "You've hit your session limit" })).limited, true);
+  assert.equal(claude.parseResult('basura').ok, false);
+  assert.deepEqual(claude.parseResult(out({ type: 'result', subtype: 'success', is_error: false, result: 'hit your limit', structured_output: { a: 1 } })),
+    { ok: true, text: 'hit your limit', data: { a: 1 }, limited: false, resetsAt: null });
+});
+
+test('Claude: sin ventana no lleva conectores y solo puede escribir al ejecutar', () => {
+  const claude = require('../office/providers/claude');
+  for (const kind of ['ask', 'read', 'write']) assert.ok(claude.headless(kind).includes('--strict-mcp-config'));
+  assert.match(claude.headless('write').join(' '), /auto.*Bash\(git push \*\).*PowerShell\(git push \*\)/);
+  assert.ok(claude.headless('read').includes('Read,Grep,Glob'));
+});

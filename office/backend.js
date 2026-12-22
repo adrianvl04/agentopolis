@@ -17,8 +17,10 @@ const { projectKey, groupProjects } = require('./projects');
 const { createTerminals, findClaude } = require('./terminals');
 const { listen, isLocalDir } = require('./pipe');
 const providers = require('./providers');
+const { createQueue } = require('./queue');
 
 const STATE_FILE = path.join(DATA, 'state.json');
+const TASKS_FILE = path.join(DATA, 'tasks.json');
 const PROJECTS_FILE = path.join(DATA, 'projects.json');
 const USER_AGENTS = path.join(DATA, 'agents.json');
 // agents.json del usuario (si existe) tiene prioridad sobre el que trae el plugin
@@ -78,17 +80,25 @@ const artist = createLogoArtist({ execFile, claudePath: () => findClaude(os.home
 const projects = () => groupProjects(rooms, pinned).map(p => ({ ...p, term: terminals.status(p.key) }));
 function emitProjects() { emit({ type: 'projects', projects: projects() }); }
 
-// ---------- mensajes de la ventana ----------
-function addProject(dir) {
-  // isLocalDir antes de existsSync: mirar una ruta de red mandaría las credenciales de Windows a otro equipo
-  if (!isLocalDir(dir) || !path.isAbsolute(dir) || !fs.existsSync(dir)) return;
+/** Deja un proyecto fijo en la oficina. @returns {string} su clave */
+function pinProject(dir) {
   const key = projectKey(dir);
   if (!pinned.some(p => projectKey(p) === key)) {
     pinned = [...pinned, dir];
     writeJson(PROJECTS_FILE, pinned);
   }
   emitProjects();
-  emit({ type: 'select', key });
+  return key;
+}
+
+// ---------- tablón (parado hasta que el usuario pulsa Iniciar) ----------
+const queue = createQueue({ data: DATA, saved: readJson(TASKS_FILE, null), env: process.env, emit, projects, addProject: pinProject });
+
+// ---------- mensajes de la ventana ----------
+function addProject(dir) {
+  // isLocalDir antes de existsSync: mirar una ruta de red mandaría las credenciales de Windows a otro equipo
+  if (!isLocalDir(dir) || !path.isAbsolute(dir) || !fs.existsSync(dir)) return;
+  emit({ type: 'select', key: pinProject(dir) });
 }
 
 function removeProject(key) {
@@ -118,10 +128,10 @@ function closeTerminal({ key, force }) {
 
 // la ventana quiere cerrarse; las líneas "host:" son para ella, no para la página
 function quit() {
-  const busy = terminals.busyKeys();
-  if (!busy.length) { process.stdout.write('host:quit\n'); return; }
+  const busy = terminals.busyKeys(), board = queue.isWorking();
+  if (!busy.length && !board) { process.stdout.write('host:quit\n'); return; }
   process.stdout.write('host:asked\n');
-  emit({ type: 'quit:confirm', keys: busy });
+  emit({ type: 'quit:confirm', keys: busy, board });
 }
 
 function saveOffice(change) {
@@ -135,6 +145,7 @@ const HANDLERS = {
     artist.cancel(); // la página acaba de cargarse: ya nadie espera ese dibujo
     emit({ type: 'snapshot', rooms, projects: projects() });
     for (const t of terminals.replay()) emit({ type: 'term:opened', ...t });
+    queue.publish();
     if (warning) emit(warning);
   },
   quit,
@@ -148,7 +159,8 @@ const HANDLERS = {
   'term:write': m => terminals.write(m.key, m.data),
   'term:resize': m => terminals.resize(m.key, m.cols, m.rows),
   'term:close': closeTerminal,
-  'term:show': m => terminals.show(m.key)
+  'term:show': m => terminals.show(m.key),
+  ...queue.handlers
 };
 
 function onLine(line) {
@@ -160,7 +172,9 @@ function onLine(line) {
 readline.createInterface({ input: process.stdin }).on('line', onLine).on('close', shutdown);
 
 // ---------- eventos de los hooks ----------
-function onHookEvent(ev) {
+function onHookEvent(raw) {
+  const ev = queue.adapt(raw);
+  if (!ev) return;
   terminals.onEvent(ev);
   const room = office.apply(ev);
   if (!room) return;
@@ -184,6 +198,7 @@ setInterval(() => {
 }, HOUSEKEEPING_MS);
 
 function shutdown() {
+  queue.close();
   terminals.closeAll();
   artist.cancel();
   clearTimeout(saveTimer);

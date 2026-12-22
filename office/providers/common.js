@@ -89,4 +89,9 @@ const resumeArgs = (pick, withId) => (mode, saved) => {
   return [];
 };
 
-module.exports = { slimEvent, findIn, pathDirs, launch, resumeArgs, firstText, IS_WIN, AGENT_TOOLS };
+/** Objetos de una salida con un JSON por línea; lo que no lo sea se ignora. */
+const jsonLines = out => String(out).split('\n').flatMap(l => {
+  try { const v = JSON.parse(l); return v && typeof v === 'object' ? [v] : []; } catch { return []; }
+});
+
+module.exports = { slimEvent, jsonLines, findIn, pathDirs, launch, resumeArgs, firstText, IS_WIN, AGENT_TOOLS };
