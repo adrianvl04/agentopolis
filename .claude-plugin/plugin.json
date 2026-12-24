@@ -1,6 +1,6 @@
 {
   "name": "agentopolis",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Oficina virtual 3D en directo para Claude Code: Iris (la sesión principal) reparte el trabajo entre subagentes y tú ves en una aplicación de escritorio quién trabaja en qué, en tiempo real.",
   "repository": "https://github.com/adrianvl04/agentopolis",
   "homepage": "https://github.com/adrianvl04/agentopolis",

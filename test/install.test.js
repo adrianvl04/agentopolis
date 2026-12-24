@@ -6,7 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { pluginsFor, mergeHooks, codexHooks, isOurs, hookCommand, writeJsonSafe, PINNED } = require('../scripts/install');
+const { pluginsFor, mergeHooks, codexHooks, isOurs, hookCommand, writeJsonSafe, copyPlugin, PINNED } = require('../scripts/install');
 const { isLocalDir } = require('../office/pipe');
 
 const SCRIPT = path.join(__dirname, '..', 'scripts', 'install.js');
@@ -95,4 +95,64 @@ test('se guardan como mucho 3 copias de seguridad', () => {
   for (let i = 0; i < 5; i++) { fs.writeFileSync(`${file}.bak-2020-0${i}`, '{}'); }
   writeJsonSafe(file, { ok: true });
   assert.equal(fs.readdirSync(dir).filter(n => n.includes('.bak-')).length, 3);
+});
+
+function tempClaude(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agp-home-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const claude = path.join(home, '.claude'), plugins = path.join(claude, 'plugins');
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: claude, CODEX_HOME: path.join(home, 'codex') };
+  const write = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(value)); };
+  const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const run = (...args) => execFileSync(process.execPath, [SCRIPT, ...args], { env, stdio: 'pipe' });
+  return { claude, plugins, env, write, read, run };
+}
+
+test('--uninstall quita el registro y las carpetas, sin tocar lo ajeno ni los datos', t => {
+  const c = tempClaude(t), id = 'agentopolis@agentopolis';
+  const settings = path.join(c.claude, 'settings.json'), known = path.join(c.plugins, 'known_marketplaces.json'), installed = path.join(c.plugins, 'installed_plugins.json');
+  c.write(settings, { theme: 'x', enabledPlugins: { [id]: true, 'otro@otro': true } });
+  c.write(known, { agentopolis: {}, otro: {} });
+  c.write(installed, { version: 2, plugins: { [id]: [], 'otro@otro': [] } });
+  for (const d of ['cache', 'marketplaces']) for (const n of ['agentopolis', 'otro']) c.write(path.join(c.plugins, d, n, 'a.json'), {});
+  c.write(path.join(c.claude, 'agentopolis', 'office.json'), {});
+  c.run('--uninstall');
+  assert.deepEqual(c.read(settings), { theme: 'x', enabledPlugins: { 'otro@otro': true } }); // sin claves vacías nuevas
+  assert.deepEqual(c.read(known), { otro: {} });
+  assert.deepEqual(c.read(installed), { version: 2, plugins: { 'otro@otro': [] } });
+  for (const d of ['cache', 'marketplaces']) assert.deepEqual(fs.readdirSync(path.join(c.plugins, d)), ['otro']);
+  assert.ok(fs.existsSync(path.join(c.claude, 'agentopolis', 'office.json')));
+});
+
+test('--uninstall conserva la carpeta que usan los hooks de otro CLI', t => {
+  const c = tempClaude(t), market = path.join(c.plugins, 'marketplaces', 'agentopolis');
+  c.write(path.join(market, 'a.json'), {});
+  const command = `node "${market.replace(/\\/g, '/')}/office/hook.js" --provider=codex`;
+  c.write(path.join(c.env.CODEX_HOME, 'hooks.json'), { hooks: { Stop: [{ hooks: [{ type: 'command', command }] }] } });
+  c.run('--uninstall');
+  assert.ok(fs.existsSync(market));
+});
+
+test('la instalación actualiza un clon que ya existía', t => {
+  const c = tempClaude(t), market = path.join(c.plugins, 'marketplaces', 'agentopolis'), origin = path.join(c.claude, 'origen');
+  const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: 'pipe' });
+  const publish = version => { c.write(path.join(origin, '.claude-plugin', 'plugin.json'), { version }); git(origin, 'add', '.'); git(origin, 'commit', '-qm', version); };
+  fs.mkdirSync(origin, { recursive: true });
+  git(origin, 'init', '-q');
+  publish('1.0.0');
+  fs.mkdirSync(path.dirname(market), { recursive: true });
+  execFileSync('git', ['clone', '-q', origin, market], { stdio: 'pipe' });
+  publish('1.1.0');
+  c.run();
+  const [entry] = c.read(path.join(c.plugins, 'installed_plugins.json')).plugins['agentopolis@agentopolis'];
+  assert.equal(entry.version, '1.1.0');
+  assert.ok(fs.existsSync(path.join(entry.installPath, '.claude-plugin', 'plugin.json')));
+});
+
+test('si tar falla, el plugin se copia archivo a archivo y sin .git', t => {
+  const c = tempClaude(t), src = path.join(c.claude, 'src'), dst = path.join(c.claude, 'dst');
+  c.write(path.join(src, 'a', 'b.json'), {});
+  c.write(path.join(src, '.git', 'config'), {}); // no es un repositorio válido: git archive falla
+  copyPlugin(src, dst, 'HEAD');
+  assert.deepEqual(fs.readdirSync(dst), ['a']);
 });

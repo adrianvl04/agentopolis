@@ -42,9 +42,13 @@ function slimEvent(ev, rules) {
   // un proceso en segundo plano impide cerrar esa terminal por ahorro
   if (input.run_in_background && !out.tool_input) out.tool_input = { run_in_background: true };
   if (isAgent && ev.hook_event_name === 'PostToolUse') {
-    const txt = JSON.stringify(ev.tool_response || '').slice(0, RESPONSE_CHARS);
-    out.async_launched = !!rules.asyncAgents || /async agent launched|working in the background|run_in_background/i.test(txt);
-    const id = rules.launchedId && rules.launchedId(txt);
+    const res = ev.tool_response, fields = res && typeof res === 'object' && !Array.isArray(res) ? res : null;
+    const txt = JSON.stringify(res || '').slice(0, RESPONSE_CHARS);
+    // con campos se miran los campos: el texto de la respuesta puede hablar de agentes en segundo plano sin serlo
+    out.async_launched = !!rules.asyncAgents || (fields
+      ? fields.isAsync === true || fields.status === 'async_launched'
+      : /async agent launched|working in the background/i.test(txt));
+    const id = fields && typeof fields.agentId === 'string' ? fields.agentId : rules.launchedId && rules.launchedId(txt);
     if (id) out.launched_agent_id = id;
   }
   if (ev.hook_event_name === 'Stop' && Array.isArray(ev.background_tasks)) out.background = ev.background_tasks.length > 0;

@@ -34,7 +34,7 @@ const agentInput = input => ({
   prompt: input.prompt,
   run_in_background: input.run_in_background
 });
-const launchedId = txt => (txt.match(/agentId[\\"':\s]+([a-z0-9]{8,})/i) || [])[1];
+const launchedId = txt => (txt.match(/agentId[\\"':\s]+([\w-]{8,})/i) || [])[1];
 
 // ---------- sin ventana, para el tablón ----------
 // Nada que salga del equipo: ni remotos de git, ni GitHub, ni publicar, ni dejar otros agentes programados.

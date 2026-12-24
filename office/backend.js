@@ -10,7 +10,7 @@ const path = require('path');
 const readline = require('readline');
 const { execFile } = require('child_process');
 const { DATA, pipePath } = require('./paths');
-const { openAppearance } = require('./config');
+const { openAppearance, openAgentNames } = require('./config');
 const { createLogoArtist } = require('./logo');
 const { writeIcon, dropOldIcons, shortcutCommand } = require('./icon');
 const { createState } = require('./state');
@@ -22,10 +22,6 @@ const { createQueue } = require('./queue');
 
 const STATE_FILE = path.join(DATA, 'state.json');
 const PROJECTS_FILE = path.join(DATA, 'projects.json');
-const USER_AGENTS = path.join(DATA, 'agents.json');
-// agents.json del usuario (si existe) tiene prioridad sobre el que trae el plugin
-const AGENTS_FILE = fs.existsSync(USER_AGENTS) ? USER_AGENTS : path.join(__dirname, 'agents.json');
-const DEFAULT_AGENTS = { names: {}, pool: ['Pol', 'Lia', 'Nora', 'Jan'] };
 const SAVE_DELAY_MS = 1000;
 const HOUSEKEEPING_MS = 60 * 1000;
 const EXIT_GRACE_MS = 500; // para que las terminales terminen de cerrarse
@@ -45,14 +41,13 @@ const emit = msg => { process.stdout.write(`${JSON.stringify(msg)}\n`); };
 process.stdout.on('error', () => {}); // la ventana ya no está: lo gestiona el cierre de stdin
 
 // ---------- datos ----------
-let agentCfg = readJson(AGENTS_FILE, DEFAULT_AGENTS);
-fs.watchFile(AGENTS_FILE, { interval: 2000 }, () => { agentCfg = readJson(AGENTS_FILE, agentCfg); });
+const agentNames = openAgentNames();
 const appearance = openAppearance(() => { emit({ type: 'reload' }); refreshIcon(); });
 
 const office = createState({
   saved: readJson(STATE_FILE, null),
   getTeams: () => appearance.current().teams,
-  getAgentConfig: () => agentCfg
+  getAgentConfig: agentNames.current
 });
 const rooms = office.state.rooms;
 
