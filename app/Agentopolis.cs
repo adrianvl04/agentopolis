@@ -224,12 +224,20 @@ class OfficeWindow : Form
     void FromBackend(string line)
     {
         if (line == "host:quit") Quit();
+        else if (line.StartsWith("host:icon:", StringComparison.Ordinal)) UseIcon(line.Substring(10));
         else if (line == "host:asked")
         {
             quitTimer.Stop(); // la página está preguntando al usuario: que se vea
             Program.BringToFront(Handle);
         }
         else ToPage(line);
+    }
+
+    // el logo de la oficina; vacío, el icono neutro del programa
+    void UseIcon(string name)
+    {
+        try { Icon = name == "" ? Icon.ExtractAssociatedIcon(Application.ExecutablePath) : new Icon(Path.Combine(data, name), 256, 256); }
+        catch (Exception ex) { Log("No se puede usar el icono " + name + ": " + ex.Message); } // se queda el que hay
     }
 
     void Quit()

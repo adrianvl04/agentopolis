@@ -166,6 +166,8 @@ La primera vez que abres la aplicación eliges:
 - **Logo**: tus iniciales, una imagen (PNG, JPG, WebP o SVG) o una descripción, p. ej. «un faro azul con olas», que dibuja Claude. El dibujo usa tu cuenta de Claude Code, cuenta para tu límite de uso y solo envía esa descripción.
 - **Estilo**: Clásico, Ámbar nocturno, Océano, Nórdico claro o Terracota, con tu propio color de acento si quieres.
 
+El logo es también el icono de la ventana y de los accesos directos. Hasta que elijas uno sale el neutro de Agentopolis.
+
 Con **Ahora no** entras con el aspecto neutro y te lo vuelve a preguntar la próxima vez. Para cambiarlo después, pulsa 🎨. Todo se guarda solo en tu PC y se conserva al actualizar.
 
 ### Ajuste fino (`office.json`)

@@ -12,6 +12,7 @@ const { execFile } = require('child_process');
 const { DATA, pipePath } = require('./paths');
 const { openAppearance } = require('./config');
 const { createLogoArtist } = require('./logo');
+const { writeIcon, dropOldIcons, shortcutCommand } = require('./icon');
 const { createState } = require('./state');
 const { projectKey, groupProjects } = require('./projects');
 const { createTerminals, findClaude } = require('./terminals');
@@ -46,7 +47,7 @@ process.stdout.on('error', () => {}); // la ventana ya no está: lo gestiona el 
 // ---------- datos ----------
 let agentCfg = readJson(AGENTS_FILE, DEFAULT_AGENTS);
 fs.watchFile(AGENTS_FILE, { interval: 2000 }, () => { agentCfg = readJson(AGENTS_FILE, agentCfg); });
-const appearance = openAppearance(() => emit({ type: 'reload' }));
+const appearance = openAppearance(() => { emit({ type: 'reload' }); refreshIcon(); });
 
 const office = createState({
   saved: readJson(STATE_FILE, null),
@@ -54,6 +55,27 @@ const office = createState({
   getAgentConfig: () => agentCfg
 });
 const rooms = office.state.rooms;
+
+// ---------- icono de la ventana y de los accesos directos ----------
+let shortcuts = Promise.resolve(); // de uno en uno: el último logo es el que queda
+function refreshIcon() {
+  try {
+    const { name, changed } = writeIcon(DATA, appearance.current().brand.logo);
+    process.stdout.write(`host:icon:${name || ''}\n`);
+    if (changed && process.platform === 'win32') shortcuts = shortcuts.then(() => updateShortcuts(name));
+  } catch (err) { console.error(`No se puede cambiar el icono: ${err.message}`); }
+}
+function updateShortcuts(name) {
+  const { file, args, options } = shortcutCommand(DATA, name, process.env);
+  return new Promise(resolve => {
+    execFile(file, args, options, err => {
+      try { if (err) throw err; dropOldIcons(DATA, name); }
+      catch (e) { console.error(`No se puede cambiar el icono de los accesos directos: ${e.message}`); }
+      resolve();
+    });
+  });
+}
+refreshIcon();
 
 const savedProjects = readJson(PROJECTS_FILE, []);
 let pinned = Array.isArray(savedProjects) ? savedProjects.filter(p => isLocalDir(p) && path.isAbsolute(p)) : [];
