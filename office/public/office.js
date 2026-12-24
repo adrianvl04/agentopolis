@@ -283,7 +283,17 @@ function makeLink(desk, color) {
   const packets = [0, 0.33, 0.66].map(o => { const m = new THREE.Mesh(packetGeo, new THREE.MeshBasicMaterial({ color })); m.userData.o = o; scene.add(m); return m; });
   return { curve, line, packets };
 }
-function dropLink(l) { if (!l) return; scene.remove(l.line); l.line.geometry.dispose(); l.packets.forEach(p => scene.remove(p)); }
+function dropLink(l) {
+  if (!l) return;
+  scene.remove(l.line); l.line.geometry.dispose(); l.line.material.dispose();
+  l.packets.forEach(p => { scene.remove(p); p.material.dispose(); }); // packetGeo es común: no se libera
+}
+function dropEntity(e) {
+  scene.remove(e.person);
+  e.person.traverse(o => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
+  e.label.remove();
+  dropLink(e.link);
+}
 
 // Iris
 const IRIS_POS = new THREE.Vector3(-3.9, 0, 0);
@@ -328,22 +338,33 @@ function select(key) {
   refresh();
 }
 
+// con más agentes que puestos se comparte mesa: cada uno se aparta un poco del anterior
+function seatFor(di) {
+  const used = new Set([...ents.values()].filter(e => e.desk === di).map(e => e.slot));
+  let slot = 0; while (used.has(slot)) slot++;
+  const side = slot % 2 ? 1 : -1, step = Math.ceil(slot / 2);
+  return { slot, seat: DESKS[di].seat.clone().add(new THREE.Vector3(side * step * 0.7, 0, slot ? -0.5 : 0)) };
+}
+
 function syncEntities(room) {
   const agents = room ? room.agents : {};
   for (const [id, e] of ents) {
-    if (!agents[id]) { scene.remove(e.person); e.label.remove(); dropLink(e.link); DESKS[e.desk].ring.material.opacity = 0; ents.delete(id); }
+    if (!agents[id]) { dropEntity(e); DESKS[e.desk].ring.material.opacity = 0; ents.delete(id); }
   }
-  for (const a of Object.values(agents)) {
+  // los que trabajan, al final: en un puesto compartido mandan en el color del anillo y la pantalla
+  const ordered = Object.values(agents).sort((x, y) => (x.status === 'trabajando') - (y.status === 'trabajando'));
+  for (const a of ordered) {
     let e = ents.get(a.id);
     const di = deskIndex(a.desk), desk = DESKS[di];
     if (!e) {
-      const person = makePerson(a.name);
+      const person = makePerson(a.name), { slot, seat } = seatFor(di);
       const fresh = a.status === 'trabajando' && Date.now() - a.startedAt < 15000;
       if (fresh) { person.position.set(IRIS_POS.x + 1.2, 0, 0.9); }
-      else { person.position.copy(desk.seat); sit(person, true); }
+      else { person.position.copy(seat); sit(person, true); }
       person.rotation.y = 0;
-      e = { person, label: makeLabel(false), desk: di, link: null, walk: fresh ? { from: person.position.clone(), t: 0 } : null };
+      e = { person, label: makeLabel(false), desk: di, slot, seat, link: null, walk: fresh ? { from: person.position.clone(), t: 0 } : null };
       ents.set(a.id, e);
+      placeLabel(e.label, person); // sin esperar al siguiente fotograma, que la dejaría un instante en la esquina
     }
     e.agent = a;
     const s = st(a.status), col = colorFor(a.name);
@@ -425,12 +446,12 @@ function renderPanels() {
   setHtml($('#leftRail'), rails.left);
   setHtml($('#rightRail'), rails.right);
 
-  if (!cur) { $('#agents').innerHTML = '<div class="empty">Sin sesiones todavía.</div>'; $('#tasks').innerHTML = ''; $('#log').innerHTML = ''; return; }
+  if (!cur) { setHtml($('#agents'), '<div class="empty">Sin sesiones todavía.</div>'); setHtml($('#tasks'), ''); setHtml($('#log'), ''); return; }
 
   const irisS = st(cur.iris.status);
-  $('#agents').innerHTML =
+  setHtml($('#agents'),
     `<div class="agent boss">${avatar('Iris', true)}<div><div class="n">Iris</div><div class="s"><span class="sd" style="background:${irisS.c}"></span>${esc(irisS.t)}${cur.iris.lastTool ? ` · ${esc(cur.iris.lastTool)}` : ''}</div><div class="t">${esc(roleOf('Iris') || 'Coordinadora')} · ${esc(cur.project)}${cur.board ? '' : ` · ${esc(providerOf(cur.provider).short)}`}</div></div></div>` +
-    agents.map(a => { const s = st(a.status); return `<div class="agent ${a.status !== 'trabajando' ? 'done' : ''}">${avatar(a.name)}<div><div class="n">${esc(a.name)}</div><div class="s"><span class="sd" style="background:${s.c}"></span>${esc(s.t)}${a.status === 'trabajando' && a.lastTool ? ` · ${esc(a.lastTool)}` : ''}</div><div class="t" title="${esc(a.type)}">${roleOf(a.name) ? `${esc(roleOf(a.name))} · ` : ''}${esc(a.type)}</div></div></div>`; }).join('');
+    agents.map(a => { const s = st(a.status); return `<div class="agent ${a.status !== 'trabajando' ? 'done' : ''}">${avatar(a.name)}<div><div class="n">${esc(a.name)}</div><div class="s"><span class="sd" style="background:${s.c}"></span>${esc(s.t)}${a.status === 'trabajando' && a.lastTool ? ` · ${esc(a.lastTool)}` : ''}</div><div class="t" title="${esc(a.type)}">${roleOf(a.name) ? `${esc(roleOf(a.name))} · ` : ''}${esc(a.type)}</div></div></div>`; }).join(''));
 
   if (inGeneral()) return; // a la derecha está el tablón (board.js)
   const turnAgents = agents.filter(a => a.turn === cur.turn);
@@ -440,12 +461,14 @@ function renderPanels() {
   if (turnAgents.length) html += `<div class="turnbar">Progreso del reparto: ${doneN}/${turnAgents.length}<div class="bar"><b style="width:${pct}%"></b></div></div>`;
   html += agents.map(a => {
     const running = a.status === 'trabajando';
-    const time = running ? ago(a.startedAt) : (a.endedAt ? `${Math.round((a.endedAt - a.startedAt) / 1000)}s` : '');
+    const time = running ? `<span data-since="${Number(a.startedAt)}"></span>` : (a.endedAt ? `${Math.round((a.endedAt - a.startedAt) / 1000)}s` : '');
     return `<div class="task" title="${esc(a.prompt)}"><div class="h"><span>${esc(a.description)}</span><span style="color:${st(a.status).c}">${running ? '⏳' : a.status === 'fallido' ? '✕' : '✓'} ${time}</span></div><div class="who">${esc(a.name)} · ${esc(a.type)}${a.tools ? ` · ${a.tools} acciones` : ''}</div><div class="bar ${running ? 'run' : ''} ${a.status === 'fallido' ? 'fail' : ''}"><b style="width:100%"></b></div></div>`;
   }).join('');
   if (!agents.length) html += `<div class="empty">${cur.iris.status === 'esperando' ? 'Sin tareas delegadas. Iris está libre.' : 'Iris trabaja sola en esta tarea (no ha hecho falta repartir).'}</div>`;
-  $('#tasks').innerHTML = html;
-  $('#log').innerHTML = cur.log.slice(-10).reverse().map(l => `<div><span>${hhmm(l.at)}</span>${esc(l.text)}</div>`).join('');
+  setHtml($('#tasks'), html);
+  // el tiempo en marcha cambia cada segundo: se escribe aparte para no rehacer el panel
+  for (const el of $('#tasks').querySelectorAll('[data-since]')) el.textContent = ago(Number(el.dataset.since));
+  setHtml($('#log'), cur.log.slice(-10).reverse().map(l => `<div><span>${hhmm(l.at)}</span>${esc(l.text)}</div>`).join(''));
 }
 
 // ---------------------------------------------------------------- captura (📷)
@@ -516,7 +539,7 @@ let lastRoomId = null;
 function refresh() {
   const cur = currentRoom();
   if ((cur && cur.id) !== lastRoomId) { // cambio de sala: limpiar
-    for (const [, e] of ents) { scene.remove(e.person); e.label.remove(); dropLink(e.link); }
+    for (const [, e] of ents) dropEntity(e);
     ents.clear(); DESKS.forEach(d => { d.ring.material.opacity = 0; d.screen.material.emissive.set('#0b1220'); });
     lastRoomId = cur && cur.id;
   }
@@ -572,11 +595,13 @@ function loop(now) {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
 function tick(now) {
-  const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
+  const delta = clock.getDelta(), t = clock.elapsedTime;
+  const dt = Math.min(delta, 0.05); // al caminar no se dan saltos
+  const spin = Math.min(delta, 0.6); // en reposo hay un fotograma cada 0,5 s
   const cur = currentRoom(), irisSt = cur ? cur.iris.status : 'fuera';
   const busy = irisSt === 'repartiendo' || irisSt === 'pensando';
-  holoCone.rotation.y += dt * (busy ? 2.2 : 0.4);
-  holoCore.rotation.y -= dt * (busy ? 3 : 0.6);
+  holoCone.rotation.y += spin * (busy ? 2.2 : 0.4);
+  holoCore.rotation.y -= spin * (busy ? 3 : 0.6);
   holoCore.position.y = 0.95 + Math.sin(t * 2) * 0.08;
   holoMat.opacity = busy ? 0.45 + Math.sin(t * 6) * 0.12 : 0.22;
   holoLight.intensity = busy ? 10 + Math.sin(t * 6) * 3 : 3;
@@ -584,7 +609,7 @@ function tick(now) {
   const iu = iris.userData;
   iu.armR.rotation.x = busy ? -1.2 + Math.sin(t * 5) * 0.5 : 0;
   iu.head.rotation.y = busy ? Math.sin(t * 1.5) * 0.4 : 0;
-  if (iu.star) iu.star.rotation.y += dt * 2;
+  if (iu.star) iu.star.rotation.y += spin * 2;
   irisRing.material.opacity = 0.55 + Math.sin(t * 3) * 0.25;
   placeLabel(irisLabel, iris, 2.55);
 
@@ -593,12 +618,12 @@ function tick(now) {
     if (e.walk) { // caminar desde la mesa de Iris hasta su puesto
       e.walk.t += dt / 1.8;
       const k = Math.min(1, e.walk.t), ease = k * k * (3 - 2 * k);
-      p.position.lerpVectors(e.walk.from, desk.seat, ease);
+      p.position.lerpVectors(e.walk.from, e.seat, ease);
       p.position.y = Math.abs(Math.sin(k * Math.PI * 6)) * 0.08;
-      const dir = desk.seat.clone().sub(e.walk.from);
+      const dir = e.seat.clone().sub(e.walk.from);
       p.rotation.y = Math.atan2(dir.x, dir.z);
       u.legs.rotation.x = Math.sin(k * Math.PI * 12) * 0.5;
-      if (k >= 1) { e.walk = null; p.position.copy(desk.seat); p.rotation.y = 0; sit(p, true); }
+      if (k >= 1) { e.walk = null; p.position.copy(e.seat); p.rotation.y = 0; sit(p, true); }
       shadowsDirty = true;
     } else if (a.status === 'trabajando') { // teclear
       u.armL.rotation.x = -1.1 + Math.sin(t * 14 + e.desk) * 0.15;

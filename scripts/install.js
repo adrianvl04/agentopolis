@@ -5,7 +5,7 @@
 //   node scripts/install.js              → activa agentopolis en ~/.claude/settings.json
 //   node scripts/install.js --with-ecc   → además ECC (plugin de terceros, en una versión fijada)
 //   node scripts/install.js --repair     → repara plugins marcados como instalados pero sin archivos
-//   node scripts/install.js --uninstall  → quita agentopolis de settings.json
+//   node scripts/install.js --uninstall  → desinstala agentopolis (tus datos se conservan)
 //
 // Otros CLI (solo añaden los hooks que avisan a la oficina; no instalan nada más):
 //   node scripts/install.js --codex           → ~/.codex/hooks.json (o $CODEX_HOME/hooks.json)
@@ -108,11 +108,25 @@ function fetchMarketplace(name, market) {
     } else {
       execFileSync('git', ['clone', '--depth', '1', '-q', url, market], { stdio: 'inherit' });
     }
+  } else if (!pin) {
+    try { execFileSync('git', ['-C', market, 'pull', '-q', '--ff-only'], { stdio: 'inherit' }); }
+    catch (err) { console.warn(`No se pudo actualizar ${market}; se usa la versión que hay: ${err.message}`); }
   }
   if (!pin) return execFileSync('git', ['-C', market, 'rev-parse', 'HEAD']).toString().trim();
   execFileSync('git', ['-C', market, 'fetch', '-q', '--depth', '1', 'origin', pin], { stdio: 'inherit' });
   execFileSync('git', ['-C', market, 'checkout', '-q', '--detach', pin], { stdio: 'inherit' });
   return pin;
+}
+
+// copia el contenido de un clon git (sin .git) a dst; si falla git archive o tar, copia los archivos
+function copyPlugin(src, dst, commit) {
+  fs.mkdirSync(dst, { recursive: true });
+  try {
+    const tar = execFileSync('git', ['-C', src, 'archive', commit], { maxBuffer: 1 << 30 });
+    execFileSync('tar', ['-x'], { cwd: dst, input: tar, maxBuffer: 1 << 30 }); // cwd: evita rutas Windows en argumentos
+  } catch {
+    fs.cpSync(src, dst, { recursive: true, filter: p => !path.relative(src, p).split(path.sep).includes('.git') });
+  }
 }
 
 function directInstall(name) {
@@ -133,9 +147,7 @@ function directInstall(name) {
   const manifest = readJson(path.join(market, '.claude-plugin', 'plugin.json'), {});
   const version = manifest.version || sha.slice(0, 12);
   const dst = path.join(PLUGINS, 'cache', name, name, version);
-  fs.mkdirSync(dst, { recursive: true });
-  const tar = execFileSync('git', ['-C', market, 'archive', sha], { maxBuffer: 1 << 30 });
-  execFileSync('tar', ['-x'], { cwd: dst, input: tar, maxBuffer: 1 << 30 }); // cwd: evita rutas Windows en argumentos
+  copyPlugin(market, dst, sha);
 
   const now = new Date().toISOString();
   writeJsonSafe(knownFile, { ...known, [name]: { source: MARKETPLACES[name].source, installLocation: market, lastUpdated: now } });
@@ -152,14 +164,41 @@ function directInstall(name) {
   console.log(`Instalado ${id} (${version}, ${sha.slice(0, 12)}) en ${dst}`);
 }
 
+/** Copia de config sin config[section][key]; la misma config si no estaba (no hay nada que escribir). */
+function without(config, section, key) {
+  const group = config[section];
+  if (!group || typeof group !== 'object' || !Object.prototype.hasOwnProperty.call(group, key)) return config;
+  const { [key]: _gone, ...rest } = group;
+  return { ...config, [section]: rest };
+}
+
+// los hooks de Codex y Gemini pueden apuntar a un hook.js de estas carpetas: borrarlas los rompería
+function usedByOtherCli(dir) {
+  const prefix = `${dir.replace(/\\/g, '/')}/`.toLowerCase();
+  return Object.values(CLIS).some(cli => {
+    try { return fs.readFileSync(cli.file(), 'utf8').toLowerCase().includes(prefix); } catch { return false; }
+  });
+}
+
 function uninstall() {
-  const settings = readJson(SETTINGS, {});
-  const extra = { ...(settings.extraKnownMarketplaces || {}) };
-  const enabled = { ...(settings.enabledPlugins || {}) };
-  delete extra.agentopolis;
-  delete enabled['agentopolis@agentopolis'];
-  writeJsonSafe(SETTINGS, { ...settings, extraKnownMarketplaces: extra, enabledPlugins: enabled });
-  console.log('Agentopolis desactivado. Reinicia Claude Code.');
+  const id = 'agentopolis@agentopolis';
+  const knownFile = path.join(PLUGINS, 'known_marketplaces.json'), installedFile = path.join(PLUGINS, 'installed_plugins.json');
+  // se leen los tres antes de escribir: si uno está roto no se cambia nada
+  const settings = readJson(SETTINGS, {}), known = readJson(knownFile, {}), installed = readJson(installedFile, {});
+  const changes = [
+    [SETTINGS, settings, without(without(settings, 'extraKnownMarketplaces', 'agentopolis'), 'enabledPlugins', id)],
+    [installedFile, installed, without(installed, 'plugins', id)],
+    [knownFile, known, without({ known }, 'known', 'agentopolis').known]
+  ];
+  for (const [file, before, after] of changes) if (after !== before) writeJsonSafe(file, after);
+  // los datos del usuario (~/.claude/agentopolis) no se tocan
+  for (const dir of ['cache', 'marketplaces'].map(d => path.join(PLUGINS, d, 'agentopolis'))) {
+    if (!fs.existsSync(dir)) continue;
+    if (usedByOtherCli(dir)) { console.warn(`Se conserva ${dir}: la usan los hooks de Codex o Gemini.`); continue; }
+    try { fs.rmSync(dir, { recursive: true, force: true }); }
+    catch (err) { console.warn(`No se pudo borrar ${dir} (cierra Claude Code y bórrala a mano): ${err.message}`); }
+  }
+  console.log('Agentopolis desinstalado. Reinicia Claude Code.');
 }
 
 // Claude Code a veces registra un plugin como instalado sin copiar sus archivos a la caché.
@@ -174,13 +213,7 @@ function repair() {
     for (const entry of entries) {
       const dst = entry.installPath;
       if (!dst || fs.existsSync(path.join(dst, '.claude-plugin')) || !src || !fs.existsSync(src)) continue;
-      fs.mkdirSync(dst, { recursive: true });
-      try {
-        const tar = execFileSync('git', ['-C', src, 'archive', entry.gitCommitSha || 'HEAD'], { maxBuffer: 1 << 30 });
-        execFileSync('tar', ['-x'], { cwd: dst, input: tar, maxBuffer: 1 << 30 });
-      } catch {
-        fs.cpSync(src, dst, { recursive: true, filter: p => !p.split(path.sep).includes('.git') });
-      }
+      copyPlugin(src, dst, entry.gitCommitSha || 'HEAD');
       console.log(`Reparado ${id} → ${dst}`);
       fixed++;
     }
@@ -274,4 +307,4 @@ if (require.main === module) {
     process.exit(1);
   }
 }
-module.exports = { pluginsFor, mergeHooks, codexHooks, geminiHooks, isOurs, hookCommand, writeJsonSafe, PINNED };
+module.exports = { pluginsFor, mergeHooks, codexHooks, geminiHooks, isOurs, hookCommand, writeJsonSafe, copyPlugin, PINNED };

@@ -6,6 +6,9 @@ const { MAX_DESKS, DESKS_PER_POD } = require('./config');
 
 const ROOM_TTL_MS = 12 * 60 * 60 * 1000; // salas inactivas 12h se eliminan
 const AGENT_TOOLS = new Set(['Agent', 'Task']);
+// cada hook es un proceso aparte: un evento puede adelantar al PreToolUse que abre el puesto
+const EARLY_TTL_MS = 5000;
+const MAX_EARLY = 20;
 
 // aviso interno de que ha terminado un subagente o un proceso en segundo plano: no lo escribe el usuario
 const isTaskNotification = prompt => /^\s*<task-notification>/.test(prompt || '');
@@ -28,6 +31,7 @@ function settle(saved) {
 
 function createState({ saved, getTeams, getAgentConfig }) {
   const state = settle(saved);
+  const early = new Map(); // id de sala -> [{ at, ev }] que esperan a su PreToolUse; no se guarda en disco
 
   // equipo de un subagent_type: nombre exacto (con o sin prefijo "plugin:") o comodín "*-sufijo"
   function teamFor(type) {
@@ -106,7 +110,10 @@ function createState({ saved, getTeams, getAgentConfig }) {
     for (let i = 0; i < MAX_DESKS; i++) if (!taken.has(i)) return i;
     const oldest = Object.values(room.agents).filter(a => !busy.has(a.desk)).sort((x, y) => (x.endedAt || 0) - (y.endedAt || 0))[0];
     if (oldest) return oldest.desk;
-    return hash(type) % MAX_DESKS;
+    // todos ocupados: se comparte el puesto con menos gente
+    const load = Array(MAX_DESKS).fill(0);
+    for (const a of Object.values(room.agents)) if (a.status === 'trabajando') load[a.desk] += 1;
+    return load.indexOf(Math.min(...load));
   }
 
   function pruneAgents(room) {
@@ -146,6 +153,29 @@ function createState({ saved, getTeams, getAgentConfig }) {
     log(room, `${a.name} ${ok ? 'terminó' : 'falló'}: ${a.description}`);
     const stillWorking = Object.values(room.agents).some(x => x.status === 'trabajando');
     if (!stillWorking && room.iris.status === 'repartiendo') room.iris.status = 'revisando';
+  }
+
+  const heldFor = room => (early.get(room.id) || []).filter(x => Date.now() - x.at < EARLY_TTL_MS);
+  function holdEarly(room, ev) {
+    early.set(room.id, [...heldFor(room), { at: Date.now(), ev }].slice(-MAX_EARLY));
+  }
+
+  // aplica a un agente recién sentado lo que llegó antes que él: enlace, respuesta y final
+  function replayEarly(room, a) {
+    let held = heldFor(room);
+    early.delete(room.id);
+    const take = match => {
+      const found = held.find(x => match(x.ev));
+      if (!found) return;
+      held = held.filter(x => x !== found);
+      apply(found.ev);
+    };
+    const back = held.map(x => x.ev).find(ev => ev.tool_use_id === a.id);
+    const launched = back && back.launched_agent_id;
+    take(ev => ev.hook_event_name === 'SubagentStart' && (launched ? ev.agent_id === launched : !ev.agent_type || ev.agent_type === a.type));
+    take(ev => ev === back);
+    take(ev => ev.hook_event_name === 'SubagentStop' && ev.agent_id === a.agentId);
+    if (held.length) early.set(room.id, held); // son de otros agentes
   }
 
   function apply(ev) {
@@ -191,6 +221,7 @@ function createState({ saved, getTeams, getAgentConfig }) {
           pruneAgents(room);
           if (!(room.board && room.iris.status === 'pensando')) room.iris.status = 'repartiendo'; // en General sigue contestando
           log(room, `Iris asigna a ${a.name} (${type}): ${a.description}`);
+          replayEarly(room, a);
         } else if (fromSub) {
           fromSub.tools += 1;
           fromSub.lastTool = clip(tool, 40);
@@ -212,11 +243,13 @@ function createState({ saved, getTeams, getAgentConfig }) {
           .sort((x, y) => x.startedAt - y.startedAt)[0]
           || Object.values(room.agents).filter(a => a.status === 'trabajando' && !a.agentId).sort((x, y) => x.startedAt - y.startedAt)[0];
         if (cand) cand.agentId = ev.agent_id || null;
+        else if (ev.agent_id) holdEarly(room, ev);
         break;
       }
 
       case 'SubagentStop':
         if (fromSub) finishAgent(room, fromSub, true);
+        else if (ev.agent_id) holdEarly(room, ev);
         break;
 
       case 'PostToolUse':
@@ -225,11 +258,16 @@ function createState({ saved, getTeams, getAgentConfig }) {
           // lanzado en segundo plano: devuelve al momento; se cierra con SubagentStop
           if (a && ev.async_launched) { a.background = true; if (ev.launched_agent_id) a.agentId = ev.launched_agent_id; }
           else if (a && !a.background) finishAgent(room, a, true);
+          else if (!a && ev.tool_use_id) holdEarly(room, ev);
         }
         break;
 
       case 'PostToolUseFailure':
-        if (AGENT_TOOLS.has(tool)) finishAgent(room, agentOfCall(room, ev), false);
+        if (AGENT_TOOLS.has(tool)) {
+          const a = agentOfCall(room, ev);
+          if (a) finishAgent(room, a, false);
+          else if (ev.tool_use_id) holdEarly(room, ev);
+        }
         break;
 
       case 'Stop': {
@@ -276,7 +314,7 @@ function createState({ saved, getTeams, getAgentConfig }) {
   // devuelve los ids de las salas caducadas, ya eliminadas
   function expire(now = Date.now()) {
     const old = Object.keys(state.rooms).filter(id => now - state.rooms[id].lastAt > ROOM_TTL_MS);
-    for (const id of old) delete state.rooms[id];
+    for (const id of old) { delete state.rooms[id]; early.delete(id); }
     return old;
   }
 

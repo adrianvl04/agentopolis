@@ -8,6 +8,7 @@ const net = require('net');
 const path = require('path');
 const { createState } = require('../office/state');
 const { slim } = require('../office/hook');
+const { openAgentNames } = require('../office/config');
 const { projectKey, groupProjects } = require('../office/projects');
 const { parseEvent, listen } = require('../office/pipe');
 const { findClaude, cleanEnv, nextDraft, isIdle, createTerminals, IDLE_MS, SUBMIT_GRACE_MS } = require('../office/terminals');
@@ -281,4 +282,57 @@ test('el hook resume la lista de procesos en segundo plano', () => {
 
 test('un proyecto en la raíz de una unidad tiene nombre', { skip: process.platform !== 'win32' }, () => {
   assert.equal(newState().apply(ev('SessionStart', { cwd: 'C:\\' })).project, 'C:\\');
+});
+
+const post = { ...agentCall, async_launched: true, launched_agent_id: 'ag1' };
+const start = { agent_id: 'ag1', agent_type: 'code-reviewer' };
+const statusAfter = events => {
+  const s = newState();
+  for (const [name, extra] of events) s.apply(ev(name, extra));
+  return s.state.rooms.s1.agents.t1.status;
+};
+
+test('los eventos que adelantan a su PreToolUse no dejan al agente colgado', () => {
+  const pre = ['PreToolUse', agentCall], begin = ['SubagentStart', start], back = ['PostToolUse', post], stop = ['SubagentStop', start];
+  for (const early of [[begin], [back], [begin, back], [back, begin]]) {
+    const late = [begin, back].filter(x => !early.includes(x));
+    assert.equal(statusAfter([...early, pre, ...late]), 'trabajando');
+    assert.equal(statusAfter([...early, pre, ...late, stop]), 'terminado');
+  }
+  assert.equal(statusAfter([stop, back, begin, pre]), 'terminado');
+  assert.equal(statusAfter([['PostToolUse', agentCall], pre]), 'terminado');
+  assert.equal(statusAfter([['PostToolUseFailure', agentCall], pre]), 'fallido');
+});
+
+test('un evento adelantado no se aplica a otro agente ni pasado su plazo', t => {
+  const s = newState();
+  s.apply(ev('SubagentStart', { agent_id: 'ag9', agent_type: 'Explore' }));
+  assert.equal(s.apply(ev('PreToolUse', agentCall)).agents.t1.agentId, null); // es de otro tipo
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 6000 });
+  const explore = { ...agentCall, tool_use_id: 't2', tool_input: { subagent_type: 'Explore' } };
+  assert.equal(s.apply(ev('PreToolUse', explore)).agents.t2.agentId, null);
+});
+
+test('con más agentes que puestos, los que sobran se reparten', () => {
+  const s = newState();
+  for (let i = 0; i < 27; i++) s.apply(ev('PreToolUse', { tool_name: 'Agent', tool_use_id: `t${i}`, tool_input: { subagent_type: `tipo${i}` } }));
+  const load = Array(12).fill(0);
+  for (const a of Object.values(s.state.rooms.s1.agents)) load[a.desk] += 1;
+  assert.deepEqual([Math.min(...load), Math.max(...load), load.reduce((x, y) => x + y)], [2, 3, 27]);
+});
+
+test('agents.json del usuario vale aunque se cree con la aplicación abierta', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-'));
+  const files = { user: path.join(dir, 'agents.json'), plugin: path.join(dir, 'plugin.json') };
+  fs.writeFileSync(files.plugin, '{"names":{"x":"Pol"}}');
+  const names = openAgentNames(files);
+  t.after(() => { names.close(); fs.rmSync(dir, { recursive: true }); });
+  const now = () => { names.check(); return names.current().names.x; };
+  assert.equal(now(), 'Pol');
+  fs.writeFileSync(files.user, '{"names":{"x":"Vera"}}');
+  assert.equal(now(), 'Vera');
+  fs.writeFileSync(files.user, '{ a medias');
+  assert.equal(now(), 'Vera');
+  fs.rmSync(files.user);
+  assert.equal(now(), 'Pol');
 });

@@ -16,6 +16,9 @@ const FILES = {
   styles: path.join(__dirname, 'styles.json'),
   user: path.join(DATA, 'office.json')
 };
+// el agents.json del usuario, si existe, sustituye al que trae el plugin
+const AGENT_FILES = { user: path.join(DATA, 'agents.json'), plugin: path.join(__dirname, 'agents.json') };
+const DEFAULT_AGENTS = { names: {}, pool: ['Pol', 'Lia', 'Nora', 'Jan'] };
 
 // {} si no existe; null si está mal formado (p. ej. a medio guardar)
 function readJson(file) {
@@ -98,4 +101,17 @@ function openAppearance(onChange, files = FILES) {
   return { current: () => current, page, save, check, close: () => { for (const f of watched) fs.unwatchFile(f, check); } };
 }
 
-module.exports = { loadOfficeConfig, openAppearance, FILES, MAX_DESKS, DESKS_PER_POD };
+/** Nombres de los agentes vigentes, vigilando los dos ficheros: el del usuario puede crearse o borrarse en marcha. */
+function openAgentNames(files = AGENT_FILES) {
+  const load = previous => {
+    const own = fs.existsSync(files.user);
+    return readJson(own ? files.user : files.plugin) || previous || (own && readJson(files.plugin)) || DEFAULT_AGENTS;
+  };
+  let current = load(null);
+  const check = () => { current = load(current); }; // mal formado (a medio guardar): se conserva lo último bueno
+  const watched = Object.values(files);
+  for (const f of watched) fs.watchFile(f, { interval: WATCH_MS }, check);
+  return { current: () => current, check, close: () => { for (const f of watched) fs.unwatchFile(f, check); } };
+}
+
+module.exports = { loadOfficeConfig, openAppearance, openAgentNames, FILES, MAX_DESKS, DESKS_PER_POD };

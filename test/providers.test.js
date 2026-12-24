@@ -146,3 +146,27 @@ test('Gemini: sin ventana no aprueba comandos y entiende respuestas y errores', 
   assert.deepEqual([bad.ok, bad.limited], [false, true]);
   assert.equal(gemini.parseResult('nada').ok, false);
 });
+
+// forma real de la respuesta de Claude Code al lanzar un agente en segundo plano
+const launched = agentId => ({ isAsync: true, status: 'async_launched', agentId, description: 'Probar', prompt: 'x'.repeat(5000) });
+const claudePost = tool_response => providers.get('claude').normalize(base('PostToolUse', { tool_name: 'Agent', tool_use_id: 't1', tool_input: {}, tool_response }));
+
+test('Claude: un agente lanzado en segundo plano sigue trabajando hasta su SubagentStop', () => {
+  const s = newState();
+  run(s, 'claude', base('PreToolUse', { tool_name: 'Agent', tool_use_id: 't1', tool_input: { subagent_type: 'Explore' } }));
+  const room = run(s, 'claude', base('PostToolUse', { tool_name: 'Agent', tool_use_id: 't1', tool_input: {}, tool_response: launched('a43121132b2c5597a') }));
+  assert.deepEqual([room.agents.t1.status, room.agents.t1.agentId], ['trabajando', 'a43121132b2c5597a']);
+  run(s, 'claude', base('SubagentStop', { agent_id: 'a43121132b2c5597a' }));
+  assert.equal(room.agents.t1.status, 'terminado');
+});
+
+test('Claude: una respuesta que habla de segundo plano no cuenta como lanzamiento', () => {
+  const text = 'usa run_in_background: async agent launched, working in the background';
+  assert.equal(claudePost({ status: 'completed', agentId: 'a1b2c3d4e5', content: [{ type: 'text', text }] }).async_launched, false);
+  assert.equal(claudePost('Async agent launched successfully. agentId: a1b2c3d4e5').async_launched, true); // respuesta en texto
+});
+
+test('Claude: el id de un agente se conserva entero aunque lleve guiones', () => {
+  assert.equal(claudePost(launched(UUID)).launched_agent_id, UUID);
+  assert.equal(claudePost(`Async agent launched. agentId: ${UUID} (interno)`).launched_agent_id, UUID);
+});

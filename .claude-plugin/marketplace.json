@@ -9,7 +9,7 @@
       "name": "agentopolis",
       "source": "./",
       "description": "Oficina virtual 3D en directo: Iris reparte el trabajo entre subagentes y tú lo ves en una aplicación de escritorio.",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "category": "productivity"
     }
   ]
