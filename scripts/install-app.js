@@ -12,6 +12,8 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
+const { writeIcon } = require('../office/icon');
+const { loadOfficeConfig } = require('../office/config');
 
 const REPO = path.join(__dirname, '..');
 const DATA = process.env.AGENTOPOLIS_HOME || path.join(os.homedir(), '.claude', 'agentopolis');
@@ -95,6 +97,7 @@ $desktop = [Environment]::GetFolderPath('Desktop')
 foreach ($dir in @($desktop, [Environment]::GetFolderPath('Programs'))) {
   $link = $shell.CreateShortcut((Join-Path $dir 'Oficina Virtual.lnk'))
   $link.TargetPath = $env:AGENTOPOLIS_EXE
+  $link.IconLocation = $env:AGENTOPOLIS_ICON + ',0'
   $link.WorkingDirectory = Split-Path $env:AGENTOPOLIS_EXE
   $link.Description = 'Agentopolis: oficina virtual con Claude Code'
   $link.Save()
@@ -103,7 +106,9 @@ $old = Join-Path $desktop 'Oficina Virtual.url'
 if ((Test-Path $old) -and (Select-String -Path $old -Pattern '127.0.0.1:4777' -SimpleMatch -Quiet)) { Remove-Item $old }
 `;
 function createShortcuts() {
-  execFileSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', SHORTCUTS], { stdio: 'inherit', env: { ...process.env, AGENTOPOLIS_EXE: EXE } });
+  const { name } = writeIcon(DATA, loadOfficeConfig().brand.logo); // al actualizar se mantiene el logo de cada uno
+  const icon = name ? path.join(DATA, name) : EXE;
+  execFileSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', SHORTCUTS], { stdio: 'inherit', env: { ...process.env, AGENTOPOLIS_EXE: EXE, AGENTOPOLIS_ICON: icon } });
 }
 
 async function main() {

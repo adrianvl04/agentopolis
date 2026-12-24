@@ -55,4 +55,4 @@ function applyBranding(user, { name, tagline, style, accent, logo }) {
   };
 }
 
-module.exports = { validateBranding, applyBranding, isObj, objOr, MAX_LOGO_CHARS };
+module.exports = { validateBranding, applyBranding, isObj, objOr, isPng, PNG_PREFIX, MAX_LOGO_CHARS };
