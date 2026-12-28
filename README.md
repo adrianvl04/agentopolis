@@ -7,8 +7,10 @@
 ![Una planta por dentro](docs/planta.png)
 
 - 🧑‍💼 **Iris coordina**: delega en subagentes en paralelo solo cuando compensa. Lo trivial lo hace ella.
-- 🏙️ **Una ciudad con tu edificio**: cada proyecto es una planta y General es el ático. Las ventanas encendidas indican quién trabaja, y una luz roja, que algo ha fallado. Con un clic entras.
+- 🏙️ **Una ciudad con tu edificio**: cada proyecto es una planta y General es el ático. Las ventanas encendidas indican quién trabaja, y una luz roja, que algo ha fallado. Una luz ámbar avisa de que alguien espera tu permiso. Con un clic entras.
 - 🪑 **Cada agente tiene su puesto**: su pantalla y su etiqueta dicen si lee, busca, edita, ejecuta o consulta la web. Al terminar, lleva el resultado a Iris y se va al café. Si falla, se enciende una baliza roja en su mesa.
+- ＋ **Encarga desde la escena**: pulsa **＋ Nueva tarea**, a Iris o la mesa central, escribe lo que quieres y ella se pone con ello.
+- 👆 **Todo se abre con un clic**: cada persona, cada equipo y la pizarra tienen su ficha, con la tarea, el estado y el resultado.
 - 📋 **Panel en directo**: *Agentes activos*, *Tareas en curso* con progreso, y registro de actividad.
 - 🗂️ **Una pestaña por proyecto**: todas las conversaciones de una carpeta van juntas. Cambias de proyecto con un clic.
 - ⌨️ **Tu CLI completo dentro**: una terminal integrada con Claude Code, Codex o Gemini, con sus modos, modelos, `/resume`, permisos y planes.
@@ -63,7 +65,7 @@ node scripts/install.js --codex    # añade los hooks a ~/.codex/hooks.json (o $
 node scripts/install.js --gemini   # añade los hooks a ~/.gemini/settings.json
 ```
 
-Solo añaden los hooks que avisan a la oficina, sin tocar los que ya tengas. Apuntan a `office/hook.js` de esa carpeta: no la borres. En Codex, abre `/hooks` y acéptalos la primera vez. Para quitarlos: `--uninstall-codex` o `--uninstall-gemini`.
+Si ya los tenías de una versión anterior a la 1.1.0, ejecuta el comando otra vez para recibir los avisos de permiso. Solo añaden los hooks que avisan a la oficina, sin tocar los que ya tengas. Apuntan a `office/hook.js` de esa carpeta: no la borres. En Codex, abre `/hooks` y acéptalos la primera vez. Para quitarlos: `--uninstall-codex` o `--uninstall-gemini`.
 
 - **Codex** tiene subagentes (`spawn_agent`): se ven igual que los de Claude.
 - **Gemini** no avisa de los subagentes como tales: verás a Iris trabajando y, si usa un agente como `codebase_investigator`, ese puesto mientras dure. Sus hooks son síncronos, así que cada herramienta tarda unas décimas más.
@@ -97,7 +99,7 @@ Tus proyectos, tareas y ajustes se conservan. Si no tienes la carpeta, clónala 
 
 1. Abre **Oficina Virtual** desde el escritorio o Inicio, o escribe `/agentopolis:oficina` en el chat. La primera vez te pedirá [crear tu oficina](#tu-oficina).
 2. Elige un proyecto, o añade su carpeta con **+ Proyecto**, elige el CLI en **Abrir con** y pulsa **Nueva conversación** o **Retomar otra**. Lo que hagas en el IDE también se ve en la escena mientras la aplicación esté abierta.
-3. Pide algo con varias partes independientes, por ejemplo *"revisa la seguridad, mejora los tests y documenta la API"*, y mira cómo Iris reparte.
+3. Pide algo con varias partes independientes, en la terminal o con **＋ Nueva tarea**, por ejemplo *"revisa la seguridad, mejora los tests y documenta la API"*, y mira cómo Iris reparte.
 
 ### Cosas que conviene saber
 
@@ -106,6 +108,22 @@ Tus proyectos, tareas y ajustes se conservan. Si no tienes la carpeta, clónala 
 - No abras la misma conversación en el IDE y en la oficina a la vez.
 - Al cerrar la ventana se cierra todo. Las conversaciones siguen disponibles en **Retomar otra**.
 - Si algo falla, mira `~/.claude/agentopolis/app.log`.
+
+### Nueva tarea
+
+Pulsa **＋ Nueva tarea** en la cabecera, o haz clic en Iris o en la mesa central. La ventana te dice adónde va el encargo:
+
+- **En un proyecto**, se escribe en su terminal. Si no hay ninguna abierta, la oficina abre una. Si Iris está trabajando, tu mensaje queda en cola en el CLI.
+- **En General**, se lo pasa a Iris para que lo apunte. Los agentes no empiezan hasta que pulsas **Iniciar**.
+
+La oficina no escribe en la terminal si el CLI espera un permiso o una respuesta, ni si tienes algo a medio escribir. En esos casos, o si el CLI tarda más de 20 segundos en avisar de que está listo, el texto se queda en una franja sobre la terminal, con **Enviar ahora** y **Descartar**.
+
+### Fichas, permisos y cámara
+
+- **Ficha**: haz clic en una persona, en su etiqueta o en su tarjeta para ver su tarea, su estado y su resultado. También puedes pulsar la alfombra de un equipo o la pizarra. Se cierra con Esc.
+- **Necesita tu permiso**: cuando un CLI te pide permiso o te hace una pregunta, el agente se pone en ámbar en la oficina, en su pestaña y en la ciudad. La ficha dice qué quiere usar. Contestas tú, en la terminal o en el IDE: la oficina nunca aprueba nada.
+- **Límite conocido**: los CLI no avisan cuando concedes un permiso. Si apruebas en el IDE un comando largo, el aviso ámbar puede seguir hasta la siguiente acción de ese agente.
+- **Cámara**: abajo a la derecha tienes acercar, alejar, centrar y enfocar lo que hayas elegido.
 
 ### La ciudad
 
@@ -215,7 +233,7 @@ Claude Code / Codex / Gemini ──hooks──▶ office/hook.js --provider=… 
                                                                                      └──terminal oculta──▶ claude / codex / gemini
 ```
 
-- Los hooks del plugin (`hooks/hooks.json`) envían a la aplicación los eventos de sesión, peticiones, herramientas y subagentes que empiezan o terminan.
+- Los hooks del plugin (`hooks/hooks.json`) envían a la aplicación los eventos de sesión, peticiones, herramientas, permisos pendientes y subagentes que empiezan o terminan, con su resultado.
 - Cada CLI tiene un adaptador en `office/providers/` que traduce sus eventos al formato de la oficina.
 - Los hooks nunca bloquean al CLI: si la aplicación está cerrada, salen en silencio.
 - Al empezar cada sesión, un hook añade al contexto las reglas de trabajo de Iris (`office/iris.md`).
@@ -224,7 +242,7 @@ Claude Code / Codex / Gemini ──hooks──▶ office/hook.js --provider=… 
 
 - **Nada de tu cuenta**: la oficina no lee credenciales (`~/.claude/.credentials.json`, `~/.codex/auth.json`…). Cada CLI se conecta a su proveedor como siempre, con la cuenta de quien lo usa.
 - **La oficina no manda nada fuera por su cuenta**: no hay servidor ni peticiones de red, salvo **Subir a GitHub** en la ventana General, cuando lo pulsas. La página solo carga archivos locales (CSP `default-src 'none'`).
-- **Lo que se guarda, solo en tu PC** (`~/.claude/agentopolis/`): `state.json` con las salas recientes (primeros 400 caracteres de cada petición, descripciones de las tareas y rutas de los proyectos), `projects.json`, `office.json`, el nombre aleatorio de la tubería y, si usas la ventana General, `tasks.json` (tareas, planes, resúmenes y los últimos 100 mensajes con Iris), las copias de trabajo en `work/`, que se borran al entregar o quitar cada tarea, y lo que había antes de guardar en `backups/`, que se borra al deshacer o al quitar la tarea. Las salas inactivas se borran a las 12 horas.
+- **Lo que se guarda, solo en tu PC** (`~/.claude/agentopolis/`): `state.json` con las salas recientes (primeros 400 caracteres de cada petición, hasta 1.500 de la última respuesta de Iris y del resultado de cada agente, descripciones de las tareas y rutas de los proyectos), `projects.json`, `office.json`, el nombre aleatorio de la tubería y, si usas la ventana General, `tasks.json` (tareas, planes, resúmenes y los últimos 100 mensajes con Iris), las copias de trabajo en `work/`, que se borran al entregar o quitar cada tarea, y lo que había antes de guardar en `backups/`, que se borra al deshacer o al quitar la tarea. Las salas inactivas se borran a las 12 horas.
 - **Qué cambia el instalador**, siempre con copia `.bak-<fecha>` y escritura atómica:
   - `~/.claude/settings.json`: `extraKnownMarketplaces` y `enabledPlugins`.
   - `~/.claude/plugins/`: `known_marketplaces.json`, `installed_plugins.json`, el clon en `marketplaces/` y la copia en `cache/`.
