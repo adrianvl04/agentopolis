@@ -10,6 +10,10 @@ const { findClaude } = require('./providers/claude');
 const MAX_ACTIVE = 2;
 const IDLE_MS = 15 * 60 * 1000;
 const SUBMIT_GRACE_MS = 5000; // lo que puede tardar en llegar el aviso de que Claude ha recibido el mensaje
+const TASK_WAIT_MS = 20 * 1000; // lo que se espera a que un CLI recién abierto diga que está listo
+const TASK_READY_MS = 1200; // y lo que tarda después en pintar su cuadro de texto
+const TASK_ENTER_MS = 300; // entre pegar el texto y pulsar Intro
+const TASK_CHARS = 8000;
 const FLUSH_MS = 16;
 const REPLAY_CHARS = 200 * 1024; // lo que se vuelve a pintar si la ventana se recarga
 const DEFAULT_COLS = 100;
@@ -31,6 +35,11 @@ function nextDraft(draft, data) {
   return /[^\x00-\x1f\x7f]/.test(data) ? true : draft;
 }
 
+// texto de una tarea, sin caracteres de control: nada de lo que escriba el usuario puede acabar siendo una tecla
+const cleanTask = text => (typeof text === 'string' ? text.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').trim().slice(0, TASK_CHARS) : '');
+// teclas sueltas con las que se contesta a un permiso o a una pregunta
+const ANSWER_KEY = /^(\r|\x1b|[1-9yn])$/i;
+
 // cerrar ahora perdería algo: trabajo en marcha, un proceso en segundo plano, texto a medio escribir
 // o un mensaje recién enviado del que aún no ha llegado el aviso
 function isBusy(term, room, now = Date.now()) {
@@ -45,9 +54,11 @@ const isIdle = (term, room) => !!term.sessionId && !!room && !isBusy(term, room)
 const size = (n, fallback) => (Number.isInteger(n) && n > 1 && n < 1000 ? n : fallback);
 
 // binaryFor(id): ruta del ejecutable de ese CLI, o null si no está instalado
-function createTerminals({ spawn, binaryFor, env, emit, getRoom, onChange }) {
+// onAnswer(id): el usuario ha pulsado una tecla que contesta a lo que esa sesión le preguntaba
+function createTerminals({ spawn, binaryFor, env, emit, getRoom, onChange, onAnswer = () => {} }) {
   const terms = new Map(); // clave de proyecto -> terminal
   const resumable = new Map(); // clave -> { provider, sessionId } de la última cerrada, para seguir con ella
+  const queued = new Map(); // clave -> tarea que espera a que haya sitio para abrir su terminal
   let visible = null;
 
   function flush(t) {
@@ -68,6 +79,7 @@ function createTerminals({ spawn, binaryFor, env, emit, getRoom, onChange }) {
   function forget(t, saved) {
     flush(t);
     terms.delete(t.key);
+    if (t.task) hold(t.key, takeTask(t), 'cerrada');
     emit({ type: 'term:closed', key: t.key, id: t.id, saved });
     onChange();
   }
@@ -100,12 +112,12 @@ function createTerminals({ spawn, binaryFor, env, emit, getRoom, onChange }) {
   function open({ key, cwd, mode = 'new', provider: wanted, cols, rows }) {
     const already = terms.get(key);
     if (already) { emit({ type: 'term:opened', key, id: already.id, provider: already.provider, data: already.replay }); return; }
-    const fail = text => emit({ type: 'term:error', key, text });
+    const fail = text => { emit({ type: 'term:error', key, text }); return 'fallo'; };
     const saved = mode === 'resume' ? resumable.get(key) : null;
     const p = providers.get(saved ? saved.provider : wanted) || providers.get(providers.DEFAULT);
     const exe = binaryFor(p.id);
-    if (!exe) { fail(p.missing); return; }
-    if (!fs.existsSync(cwd)) { fail(`La carpeta ya no existe: ${cwd}`); return; }
+    if (!exe) return fail(p.missing);
+    if (!fs.existsSync(cwd)) return fail(`La carpeta ya no existe: ${cwd}`);
     if (!makeRoom(key, mode)) return;
 
     const id = randomUUID();
@@ -115,11 +127,12 @@ function createTerminals({ spawn, binaryFor, env, emit, getRoom, onChange }) {
       pty = spawn(cmd.file, cmd.args, {
         name: 'xterm-256color', cwd, env: cleanEnv(env, id, p.env), cols: size(cols, DEFAULT_COLS), rows: size(rows, DEFAULT_ROWS)
       });
-    } catch (err) { fail(`No se pudo abrir ${p.label}: ${err.message}`); return; }
+    } catch (err) { return fail(`No se pudo abrir ${p.label}: ${err.message}`); }
     resumable.delete(key);
-    const t = { id, key, pty, provider: p.id, sessionId: null, used: mode !== 'new', draft: false, background: false, submittedAt: 0, lastActive: Date.now(), pending: '', replay: '', timer: null };
+    const t = { id, key, pty, provider: p.id, sessionId: null, used: mode !== 'new', draft: false, background: false, submittedAt: 0, lastActive: Date.now(), unsure: false, task: null, taskTimer: null, pending: '', replay: '', timer: null };
     terms.set(key, t);
     emit({ type: 'term:opened', key, id, provider: p.id });
+    if (queued.has(key)) startTask(t, mode);
     pty.onData(d => onData(t, d));
     pty.onExit(() => { if (terms.get(key) === t) forget(t, false); });
     onChange();
@@ -128,10 +141,74 @@ function createTerminals({ spawn, binaryFor, env, emit, getRoom, onChange }) {
   function write(key, data) {
     const t = terms.get(key);
     if (!t || typeof data !== 'string') return;
-    t.draft = nextDraft(t.draft, data);
+    const answer = ANSWER_KEY.test(data) && isWaiting(t);
+    if (!answer) t.draft = nextDraft(t.draft, data);
     t.lastActive = Date.now();
-    if (data.endsWith('\r') && !data.startsWith('\x1b')) t.submittedAt = t.lastActive;
+    if (data.endsWith('\r') && !data.startsWith('\x1b')) { t.submittedAt = t.lastActive; t.unsure = true; }
     t.pty.write(data);
+    if (answer) { t.unsure = true; onAnswer(t.sessionId); }
+  }
+
+  // ---------- tareas escritas en la oficina ----------
+  // El Intro contesta a lo que haya en pantalla: solo se pulsa si se sabe que lo que hay es el cuadro de texto.
+  const isWaiting = t => { const room = getRoom(t.sessionId); return !!room && (room.waiting || []).length > 0; };
+  /** Por qué no se puede enviar ahora mismo, o null. */
+  const obstacle = t => (isWaiting(t) ? 'permiso' : t.draft ? 'borrador' : !t.sessionId || t.unsure ? 'sin-aviso' : null);
+  const hold = (key, text, reason) => emit({ type: 'term:task:held', key, text, reason });
+  function takeTask(t) {
+    const text = t.task;
+    clearTimeout(t.taskTimer);
+    t.task = t.taskTimer = null;
+    return text;
+  }
+
+  function submit(t, text) {
+    t.draft = true;
+    t.lastActive = Date.now();
+    t.pty.write(`\x1b[200~${text.replace(/\n/g, '\r')}\x1b[201~`);
+    setTimeout(() => {
+      if (terms.get(t.key) !== t) return;
+      if (isWaiting(t)) { emit({ type: 'term:task:held', key: t.key, text: '', reason: 'pegado' }); return; } // ha llegado un permiso justo ahora
+      write(t.key, '\r');
+      emit({ type: 'term:task:sent', key: t.key });
+    }, TASK_ENTER_MS);
+  }
+
+  // una terminal recién abierta: la tarea espera a que el CLI avise de que ha empezado la sesión
+  function startTask(t, mode) {
+    t.task = queued.get(t.key);
+    queued.delete(t.key);
+    if (mode !== 'new') { hold(t.key, takeTask(t), 'sin-aviso'); return; } // está eligiendo una conversación
+    t.taskTimer = setTimeout(() => hold(t.key, takeTask(t), 'sin-aviso'), TASK_WAIT_MS);
+  }
+  function onReady(t) {
+    clearTimeout(t.taskTimer);
+    t.taskTimer = setTimeout(() => {
+      const text = takeTask(t), reason = obstacle(t);
+      if (reason) hold(t.key, text, reason); else submit(t, text);
+    }, TASK_READY_MS);
+  }
+
+  /** Manda una tarea a la conversación del proyecto y, si no hay ninguna, la abre. force: el usuario ha mirado la terminal y dice que adelante. */
+  function task({ key, cwd, text: raw, provider, cols, rows, force = false }) {
+    const text = cleanTask(raw), t = terms.get(key);
+    if (!text) return;
+    if (t) {
+      const reason = t.task ? 'abriendo' : obstacle(t);
+      if (reason && !(force && ['borrador', 'sin-aviso'].includes(reason))) hold(key, text, reason);
+      else submit(t, text);
+      return;
+    }
+    queued.set(key, text);
+    // sin sitio, la tarea espera a que el usuario decida qué terminal cierra
+    if (open({ key, cwd, mode: 'new', provider, cols, rows }) === 'fallo') dropTask(key);
+  }
+  /** Al final no se abre la terminal: el texto vuelve a la página. */
+  function dropTask(key) {
+    if (!queued.has(key)) return;
+    const text = queued.get(key);
+    queued.delete(key);
+    hold(key, text, 'sin-abrir');
   }
 
   function resize(key, cols, rows) {
@@ -145,6 +222,8 @@ function createTerminals({ spawn, binaryFor, env, emit, getRoom, onChange }) {
     const t = ev.term && [...terms.values()].find(x => x.id === ev.term);
     if (!t || ev.hook_event_name === 'SessionEnd') return;
     t.sessionId = ev.session_id;
+    if (!ev.agent_id && ev.hook_event_name !== 'PermissionRequest') t.unsure = false; // la conversación ha seguido
+    if (ev.hook_event_name === 'SessionStart' && t.task) onReady(t);
     if (ev.hook_event_name === 'SessionStart' && ev.source === 'clear') t.used = false; // empieza otra vacía
     if (ev.hook_event_name === 'SessionStart' && ev.source === 'resume') t.used = true; // elegida con /resume
     // el borrador no se toca: al llegar este aviso puede haber ya otro texto a medias
@@ -163,9 +242,9 @@ function createTerminals({ spawn, binaryFor, env, emit, getRoom, onChange }) {
   }
 
   return {
-    open, close, write, resize, onEvent, closeIdle,
+    open, close, write, resize, task, dropTask, onEvent, closeIdle,
     busyKeys: () => [...terms.values()].filter(busy).map(t => t.key),
-    forgetProject: key => { close(key); resumable.delete(key); },
+    forgetProject: key => { queued.delete(key); close(key); resumable.delete(key); },
     show: key => { visible = key; },
     status: key => {
       const t = terms.get(key), saved = resumable.get(key);
@@ -176,4 +255,4 @@ function createTerminals({ spawn, binaryFor, env, emit, getRoom, onChange }) {
   };
 }
 
-module.exports = { findClaude, cleanEnv, nextDraft, isBusy, isIdle, createTerminals, MAX_ACTIVE, IDLE_MS, SUBMIT_GRACE_MS };
+module.exports = { TASK_WAIT_MS, TASK_READY_MS, TASK_ENTER_MS, cleanTask, findClaude, cleanEnv, nextDraft, isBusy, isIdle, createTerminals, MAX_ACTIVE, IDLE_MS, SUBMIT_GRACE_MS };

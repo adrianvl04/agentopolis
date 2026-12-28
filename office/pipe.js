@@ -4,12 +4,13 @@
 
 const net = require('net');
 const providers = require('./providers');
+const { RESULT_CHARS } = require('./providers/common');
 
 const MAX_BYTES = 512 * 1024;
 const IDLE_MS = 5000;
-const EVENTS = new Set(['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure',
+const EVENTS = new Set(['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'PermissionRequest',
   'SubagentStart', 'SubagentStop', 'Stop', 'SessionEnd']);
-const TEXT_FIELDS = ['cwd', 'tool_name', 'tool_use_id', 'agent_id', 'agent_type', 'prompt', 'term', 'launched_agent_id', 'source'];
+const TEXT_FIELDS = ['cwd', 'tool_name', 'tool_use_id', 'agent_id', 'agent_type', 'prompt', 'term', 'launched_agent_id', 'source', 'result'];
 const SAFE_ID = /^[\w-]{1,128}$/;
 // solo carpetas locales: abrir una ruta de red mandaría las credenciales de Windows a otro equipo
 const LOCAL_DIR = process.platform === 'win32' ? /^[a-z]:[\\/]/i : /^\//;
@@ -24,6 +25,7 @@ function parseEvent(line) {
   if (raw.tool_use_id !== undefined && !okId(raw.tool_use_id)) return null;
   const ev = { hook_event_name: raw.hook_event_name, session_id: raw.session_id };
   for (const k of TEXT_FIELDS) if (typeof raw[k] === 'string') ev[k] = raw[k];
+  if (ev.result) ev.result = ev.result.slice(0, RESULT_CHARS);
   if (ev.cwd && !isLocalDir(ev.cwd)) delete ev.cwd;
   if (providers.get(raw.provider)) ev.provider = raw.provider;
   if (raw.async_launched === true) ev.async_launched = true;

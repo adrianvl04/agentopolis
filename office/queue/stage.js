@@ -7,8 +7,8 @@ const { projectKey } = require('../projects');
 
 const ROOM = 'general';
 const ROLES = { Planificar: 'Planifica', Ejecutar: 'Ejecuta', Corregir: 'Ejecuta', Revisar: 'Revisa', Consultar: 'Consulta' };
-// dentro de la copia estos avisos son del agente, no de la conversación con Iris
-const OWN_TURN = new Set(['SessionStart', 'SessionEnd', 'UserPromptSubmit', 'Stop']);
+// dentro de la copia estos avisos son del agente, no de la conversación con Iris; y los permisos se resuelven solos
+const OWN_TURN = new Set(['SessionStart', 'SessionEnd', 'UserPromptSubmit', 'Stop', 'PermissionRequest']);
 
 /**
  * @param {(ev: object) => void} apply aplica un evento a la oficina

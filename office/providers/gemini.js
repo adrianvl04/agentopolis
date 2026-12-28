@@ -27,6 +27,12 @@ const agentInput = (input, tool) => {
 };
 
 function normalize(raw) {
+  // el único aviso que interesa es que espera un permiso
+  if (raw.hook_event_name === 'Notification') {
+    if (raw.notification_type !== 'ToolPermission') return null;
+    const { tool_name: tool, toolName } = raw.details && typeof raw.details === 'object' ? raw.details : {};
+    return slimEvent({ ...raw, hook_event_name: 'PermissionRequest', tool_name: firstText(tool, toolName) }, { agentInput });
+  }
   const name = Object.prototype.hasOwnProperty.call(EVENTS, raw.hook_event_name) ? EVENTS[raw.hook_event_name] : null;
   if (!name) return null;
   const agent = AGENT_TOOLS.has(raw.tool_name);

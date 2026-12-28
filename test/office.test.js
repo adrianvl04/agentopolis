@@ -11,7 +11,7 @@ const { slim } = require('../office/hook');
 const { openAgentNames } = require('../office/config');
 const { projectKey, groupProjects } = require('../office/projects');
 const { parseEvent, listen } = require('../office/pipe');
-const { findClaude, cleanEnv, nextDraft, isIdle, createTerminals, IDLE_MS, SUBMIT_GRACE_MS } = require('../office/terminals');
+const { findClaude, cleanEnv, cleanTask, nextDraft, isIdle, createTerminals, IDLE_MS, SUBMIT_GRACE_MS, TASK_WAIT_MS, TASK_READY_MS, TASK_ENTER_MS } = require('../office/terminals');
 
 const SID = '11111111-1111-1111-1111-111111111111';
 const newState = (saved = null) => createState({
@@ -126,20 +126,21 @@ test('solo está en reposo si no hay nada en marcha', () => {
 });
 
 function fakeTerminals() {
-  const sent = [], spawned = [], rooms = {};
+  const sent = [], spawned = [], rooms = {}, answers = [];
   const spawn = (exe, args, opts) => {
-    const p = { args, opts, killed: false, onData() {}, onExit() {}, write() {}, resize() {}, kill() { p.killed = true; } };
+    const p = { args, opts, killed: false, typed: [], onData() {}, onExit() {}, write(d) { p.typed.push(d); }, resize() {}, kill() { p.killed = true; } };
     spawned.push(p);
     return p;
   };
-  const t = createTerminals({ spawn, binaryFor: () => 'claude', env: {}, emit: m => sent.push(m), getRoom: id => rooms[id], onChange() {} });
+  const t = createTerminals({ spawn, binaryFor: () => 'claude', env: {}, emit: m => sent.push(m), getRoom: id => rooms[id], onChange() {}, onAnswer: id => answers.push(id) });
   const open = (key, mode) => t.open({ key, cwd: os.tmpdir(), mode });
   const link = (i, session_id, status, hooks = ['SessionStart', 'UserPromptSubmit']) => {
     rooms[session_id] = { iris: { status }, agents: {} };
     for (const hook_event_name of hooks) t.onEvent({ hook_event_name, session_id, term: spawned[i].opts.env.AGENTOPOLIS_TERM });
   };
   const event = (i, hook_event_name, extra) => t.onEvent({ hook_event_name, session_id: SID, term: spawned[i].opts.env.AGENTOPOLIS_TERM, ...extra });
-  return { t, sent, spawned, open, link, event };
+  const task = (key, text, extra) => t.task({ key, cwd: os.tmpdir(), text, ...extra });
+  return { t, sent, spawned, rooms, answers, open, link, event, task };
 }
 
 test('con dos terminales ocupadas, la tercera pregunta en vez de cerrar nada', () => {
@@ -335,4 +336,207 @@ test('agents.json del usuario vale aunque se cree con la aplicación abierta', t
   assert.equal(now(), 'Vera');
   fs.rmSync(files.user);
   assert.equal(now(), 'Pol');
+});
+
+// ---------------------------------------------------------------- permisos y resultados
+const asks = room => room.waiting.map(w => [w.who, w.tool, w.kind]);
+const late = 3000; // un aviso que llega después ya no puede ser el atrasado
+
+test('un permiso de Iris se ve hasta que sigue, y el aviso atrasado de la misma herramienta no lo borra', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1e12 });
+  const s = newState();
+  const room = s.apply(ev('PermissionRequest', { tool_name: 'Bash' }));
+  assert.deepEqual(asks(room), [['iris', 'Bash', 'permiso']]);
+  s.apply(ev('PreToolUse', { tool_name: 'Bash' }));
+  assert.equal(room.waiting.length, 1);
+  t.mock.timers.tick(late);
+  s.apply(ev('PreToolUse', { tool_name: 'Bash' }));
+  assert.equal(room.waiting.length, 0);
+  for (const end of ['UserPromptSubmit', 'Stop', 'SessionEnd']) {
+    s.apply(ev('PermissionRequest', { tool_name: 'Bash' }));
+    assert.equal(s.apply(ev(end)).waiting.length, 0, end);
+  }
+});
+
+test('el permiso de un agente es suyo: no lo borra lo que hagan los demás', () => {
+  const s = newState();
+  s.apply(ev('PreToolUse', agentCall));
+  const room = s.apply(ev('PermissionRequest', { tool_name: 'Edit', agent_id: 'ag1' })); // antes de saber cuál es su puesto
+  assert.deepEqual(asks(room), [['ag1', 'Edit', 'permiso']]);
+  s.apply(ev('SubagentStart', { agent_id: 'ag1', agent_type: 'code-reviewer' }));
+  s.apply(ev('PreToolUse', { tool_name: 'Read' }));
+  s.apply(ev('Stop'));
+  assert.equal(room.waiting.length, 1);
+  s.apply(ev('PreToolUse', { tool_name: 'Read', agent_id: 'ag1' }));
+  assert.equal(room.waiting.length, 0);
+  s.apply(ev('PermissionRequest', { tool_name: 'Edit', agent_id: 'ag1' }));
+  assert.deepEqual(asks(room), [['t1', 'Edit', 'permiso']]);
+  s.apply(ev('SubagentStop', { agent_id: 'ag1' }));
+  assert.equal(room.waiting.length, 0);
+});
+
+test('una pregunta espera respuesta hasta que se contesta', () => {
+  const s = newState();
+  const room = s.apply(ev('PreToolUse', { tool_name: 'AskUserQuestion' }));
+  s.apply(ev('PermissionRequest', { tool_name: 'AskUserQuestion' }));
+  assert.deepEqual(asks(room), [['iris', 'AskUserQuestion', 'respuesta']]);
+  s.apply(ev('PostToolUse', { tool_name: 'AskUserQuestion' }));
+  assert.equal(room.waiting.length, 0);
+  s.apply(ev('PreToolUse', { tool_name: 'ExitPlanMode' }));
+  assert.equal(s.answered('s1'), room);
+  assert.equal(room.waiting.length, 0);
+  assert.equal(s.answered('s1'), null);
+  assert.equal(s.answered('no-existe'), null);
+});
+
+test('al volver a abrir nadie sigue esperando, y una sala guardada sin ese dato vale', () => {
+  const s = newState();
+  s.apply(ev('PermissionRequest', { tool_name: 'Bash' }));
+  const saved = JSON.parse(JSON.stringify(s.state));
+  assert.deepEqual(newState(saved).state.rooms.s1.waiting, []);
+  const again = newState(saved);
+  delete again.state.rooms.s1.waiting;
+  assert.deepEqual(again.apply(ev('SessionStart')).waiting, []);
+});
+
+test('el resultado de un agente se guarda llegue como llegue, y manda la respuesta de la herramienta', () => {
+  const stop = ev('SubagentStop', { agent_id: 'ag1', result: 'último mensaje' }), back = ev('PostToolUse', { ...agentCall, result: 'informe' });
+  for (const [events, want] of [[[stop], 'último mensaje'], [[stop, back], 'informe'], [[back, stop], 'informe']]) {
+    const s = newState();
+    s.apply(ev('PreToolUse', agentCall));
+    s.apply(ev('SubagentStart', start));
+    for (const e of events) s.apply(e);
+    assert.equal(s.state.rooms.s1.agents.t1.result, want);
+  }
+});
+
+test('la última respuesta de Iris se guarda y se borra con la tarea siguiente', () => {
+  const s = newState();
+  assert.equal(s.apply(ev('Stop', { result: 'Hecho' })).iris.result, 'Hecho');
+  assert.equal(s.apply(ev('UserPromptSubmit', { prompt: 'otra' })).iris.result, '');
+});
+
+test('el hook y la tubería recortan el resultado y quitan los caracteres de control', () => {
+  const out = slim(ev('Stop', { last_assistant_message: `a\x1b[31mb\nc${'x'.repeat(9000)}` }));
+  assert.ok(out.result.startsWith('a[31mb\nc'));
+  assert.equal(out.result.length, 1500);
+  assert.equal(parseEvent(JSON.stringify(ev('Stop', { result: 'x'.repeat(9000) }))).result.length, 1500);
+  assert.equal(slim(ev('Stop', { last_assistant_message: 7 })).result, undefined);
+  assert.equal(parseEvent(JSON.stringify(ev('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'secreto' } }))).tool_input.command, undefined);
+});
+
+// ---------------------------------------------------------------- tareas escritas en la oficina
+const PASTED = '\x1b[200~hola\x1b[201~';
+const heldBy = f => f.sent.filter(m => m.type === 'term:task:held').map(m => [m.text, m.reason]);
+
+test('una tarea no puede colar teclas: se quitan los caracteres de control', () => {
+  assert.equal(cleanTask('  a\x1b[201~\r\nb\x03\x9b\tc  '), 'a[201~\nb\tc');
+  assert.equal(cleanTask('\x1b\r\n'), '');
+  assert.equal(cleanTask(null), '');
+  assert.equal(cleanTask('x'.repeat(9999)).length, 8000);
+});
+
+test('sin conversación abierta se abre una, y la tarea espera a que el CLI esté listo', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1e12 });
+  const f = fakeTerminals();
+  f.task('a', 'hola');
+  t.mock.timers.tick(5000);
+  assert.deepEqual(f.spawned[0].typed, [], 'puede estar preguntando si se confía en la carpeta');
+  f.link(0, SID, 'esperando', ['SessionStart']);
+  t.mock.timers.tick(TASK_READY_MS);
+  assert.deepEqual(f.spawned[0].typed, [PASTED]);
+  t.mock.timers.tick(TASK_ENTER_MS);
+  assert.deepEqual(f.spawned[0].typed, [PASTED, '\r']);
+  assert.equal(f.sent.at(-1).type, 'term:task:sent');
+  t.mock.timers.tick(TASK_WAIT_MS);
+  assert.deepEqual(heldBy(f), []);
+});
+
+test('si el CLI no avisa, la tarea vuelve a la página y solo sale si el usuario lo pide', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1e12 });
+  const f = fakeTerminals();
+  f.task('a', 'hola');
+  t.mock.timers.tick(TASK_WAIT_MS);
+  assert.deepEqual(heldBy(f), [['hola', 'sin-aviso']]);
+  f.task('a', 'hola');
+  t.mock.timers.tick(TASK_ENTER_MS);
+  assert.deepEqual(f.spawned[0].typed, []);
+  f.task('a', 'hola', { force: true });
+  t.mock.timers.tick(TASK_ENTER_MS);
+  assert.deepEqual(f.spawned[0].typed, [PASTED, '\r']);
+});
+
+test('con un permiso pendiente no se escribe nada, ni aunque se insista', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1e12 });
+  const f = fakeTerminals();
+  f.open('a');
+  f.link(0, SID, 'trabajando');
+  f.rooms[SID].waiting = [{ who: 'iris', tool: 'Bash', kind: 'permiso' }];
+  f.task('a', 'hola'); f.task('a', 'hola', { force: true });
+  t.mock.timers.tick(TASK_ENTER_MS);
+  assert.deepEqual(f.spawned[0].typed, []);
+  assert.deepEqual(heldBy(f), [['hola', 'permiso'], ['hola', 'permiso']]);
+  // contestado en la terminal: puede haber otra pregunta detrás, así que hasta el siguiente aviso no se envía sola
+  f.t.write('a', '1');
+  assert.deepEqual(f.answers, [SID]);
+  f.rooms[SID].waiting = [];
+  f.task('a', 'hola');
+  assert.equal(heldBy(f).at(-1)[1], 'sin-aviso');
+  f.event(0, 'PreToolUse', { tool_name: 'Read', agent_id: 'otro' });
+  f.task('a', 'hola');
+  assert.equal(heldBy(f).at(-1)[1], 'sin-aviso', 'lo que haga un subagente no dice nada de la conversación');
+  f.event(0, 'PreToolUse', { tool_name: 'Read' });
+  f.task('a', 'hola');
+  t.mock.timers.tick(TASK_ENTER_MS);
+  assert.deepEqual(f.spawned[0].typed, ['1', PASTED, '\r']);
+});
+
+test('si el permiso llega justo al enviar, no se pulsa Intro', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1e12 });
+  const f = fakeTerminals();
+  f.open('a');
+  f.link(0, SID, 'trabajando');
+  f.task('a', 'hola');
+  f.rooms[SID].waiting = [{ who: 'iris', tool: 'Bash', kind: 'permiso' }];
+  t.mock.timers.tick(TASK_ENTER_MS);
+  assert.deepEqual(f.spawned[0].typed, [PASTED]);
+  assert.deepEqual(heldBy(f), [['', 'pegado']]);
+});
+
+test('no se mezcla con lo que se está escribiendo ni con un menú abierto con una orden', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1e12 });
+  const f = fakeTerminals();
+  f.open('a');
+  f.link(0, SID, 'esperando');
+  f.t.write('a', 'a medias');
+  f.task('a', 'hola');
+  f.t.write('a', '\r'); // p. ej. /model: abre un menú y no avisa
+  f.task('a', 'hola');
+  assert.deepEqual(heldBy(f).map(h => h[1]), ['borrador', 'sin-aviso']);
+});
+
+test('sin sitio, la tarea espera a que se cierre otra terminal o vuelve si se cancela', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1e12 });
+  for (const cancel of [false, true]) {
+    const f = fakeTerminals();
+    f.open('a'); f.open('b');
+    f.link(0, SID, 'trabajando'); f.link(1, 's2', 'trabajando');
+    f.task('c', 'hola');
+    assert.equal(f.sent.at(-1).type, 'term:limit');
+    if (cancel) { f.t.dropTask('c'); assert.deepEqual(heldBy(f), [['hola', 'sin-abrir']]); continue; }
+    f.t.close('a'); f.open('c', 'new');
+    f.link(2, 's3', 'esperando', ['SessionStart']);
+    t.mock.timers.tick(TASK_READY_MS + TASK_ENTER_MS);
+    t.mock.timers.tick(TASK_ENTER_MS);
+    assert.deepEqual(f.spawned[2].typed, [PASTED, '\r']);
+  }
+});
+
+test('si la terminal se cierra o no se puede abrir, el texto no se pierde', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1e12 });
+  const f = fakeTerminals();
+  f.task('a', 'hola');
+  f.t.close('a');
+  f.t.task({ key: 'b', cwd: path.join(os.tmpdir(), 'no-existe-agentopolis'), text: 'hola' });
+  assert.deepEqual(heldBy(f), [['hola', 'cerrada'], ['hola', 'sin-abrir']]);
 });

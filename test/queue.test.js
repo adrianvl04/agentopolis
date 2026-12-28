@@ -118,6 +118,8 @@ test('en General las herramientas se le apuntan al agente, no a Iris, y las conv
   stage.rest();
   assert.equal(room.iris.status, 'esperando');
   assert.equal(hook('PreToolUse', { tool_name: 'Read' }), null); // aviso que llega tarde
+  stage.enter('t2', { phase: 'Ejecutar', title: 'Otra' });
+  assert.equal(stage.adapt({ hook_event_name: 'PermissionRequest', session_id: 'x', term: 't2', tool_name: 'Bash' }), null, 'las tareas de General trabajan sin preguntar');
   assert.equal(stage.adapt({ session_id: 'general', term: 'otra' }), null);
   assert.equal(stage.adapt({ session_id: 'z', cwd: 'c:/datos/work/b' }), null);
   const mine = { hook_event_name: 'Stop', session_id: 'z', cwd: 'C:\\dev' };

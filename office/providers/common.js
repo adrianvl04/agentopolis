@@ -6,6 +6,7 @@ const path = require('path');
 
 const PROMPT_CHARS = 400;
 const RESPONSE_CHARS = 4000;
+const RESULT_CHARS = 1500; // lo que se enseña de la respuesta de un agente
 const UUID = /^[0-9a-f-]{36}$/i;
 // nombres de la herramienta de subagentes tal como los ve la oficina (los de Claude Code)
 const AGENT_TOOLS = new Set(['Agent', 'Task']);
@@ -13,6 +14,16 @@ const IS_WIN = process.platform === 'win32';
 
 const text = (v, n = PROMPT_CHARS) => (typeof v === 'string' ? v.slice(0, n) : undefined);
 const firstText = (...vals) => vals.find(v => typeof v === 'string' && v.trim());
+
+/** Texto de la respuesta de una herramienta: cadena, lista de bloques { type: 'text', text } o un objeto que los lleve. Sin los datos internos que añade Claude Code. */
+function responseText(res) {
+  if (typeof res === 'string') return res;
+  if (Array.isArray(res)) return res.map(b => (b && typeof b.text === 'string' && !/^agentId: /.test(b.text) ? b.text : '')).filter(Boolean).join('\n');
+  if (!res || typeof res !== 'object') return '';
+  return responseText(res.content ?? res.llmContent ?? '');
+}
+/** Principio de la respuesta, sin caracteres de control (salvo saltos y tabuladores), o undefined si está vacía. */
+const resultText = v => String(v || '').slice(0, RESULT_CHARS * 2).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').trim().slice(0, RESULT_CHARS) || undefined;
 
 /**
  * Reduce un evento ya traducido al formato de Claude Code a lo que necesita la oficina.
@@ -50,8 +61,10 @@ function slimEvent(ev, rules) {
       : /async agent launched|working in the background/i.test(txt));
     const id = fields && typeof fields.agentId === 'string' ? fields.agentId : rules.launchedId && rules.launchedId(txt);
     if (id) out.launched_agent_id = id;
+    if (!out.async_launched) out.result = resultText(responseText(res)); // en segundo plano aún no hay respuesta
   }
   if (ev.hook_event_name === 'Stop' && Array.isArray(ev.background_tasks)) out.background = ev.background_tasks.length > 0;
+  if (ev.hook_event_name === 'Stop' || ev.hook_event_name === 'SubagentStop') out.result = resultText(typeof ev.last_assistant_message === 'string' ? ev.last_assistant_message : '');
   if (ev.hook_event_name === 'UserPromptSubmit') out.prompt = text(ev.prompt);
   return out;
 }
@@ -108,4 +121,4 @@ function findJson(txt) {
   try { return JSON.parse(s.slice(from, to + 1)); } catch { return null; }
 }
 
-module.exports = { slimEvent, jsonLines, askJson, findJson, findIn, pathDirs, launch, resumeArgs, firstText, IS_WIN, AGENT_TOOLS };
+module.exports = { slimEvent, RESULT_CHARS, jsonLines, askJson, findJson, findIn, pathDirs, launch, resumeArgs, firstText, IS_WIN, AGENT_TOOLS };

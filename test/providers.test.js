@@ -170,3 +170,22 @@ test('Claude: el id de un agente se conserva entero aunque lleve guiones', () =>
   assert.equal(claudePost(launched(UUID)).launched_agent_id, UUID);
   assert.equal(claudePost(`Async agent launched. agentId: ${UUID} (interno)`).launched_agent_id, UUID);
 });
+
+test('Claude: el resultado de un agente es su texto, sin los datos internos', () => {
+  const content = [{ type: 'text', text: 'Todo bien.' }, { type: 'text', text: 'agentId: a1b2c3d4e5 (use SendMessage…)' }];
+  assert.equal(claudePost({ status: 'completed', agentId: 'a1b2c3d4e5', content }).result, 'Todo bien.');
+  assert.equal(claudePost(launched('a1b2c3d4e5')).result, undefined);
+});
+
+test('los tres CLI avisan de que esperan un permiso, sin mandar qué van a ejecutar', () => {
+  const ask = { tool_name: 'Bash', tool_input: { command: 'rm secreto' } };
+  for (const id of ['claude', 'codex']) {
+    const out = providers.get(id).normalize(base('PermissionRequest', ask));
+    assert.deepEqual([out.hook_event_name, out.tool_name, out.tool_input], ['PermissionRequest', 'Bash', undefined]);
+  }
+  const gemini = providers.get('gemini');
+  const out = gemini.normalize(base('Notification', { notification_type: 'ToolPermission', message: 'x', details: { toolName: 'run_shell_command', command: 'rm secreto' } }));
+  assert.deepEqual([out.hook_event_name, out.tool_name], ['PermissionRequest', 'run_shell_command']);
+  assert.ok(!JSON.stringify(out).includes('secreto'));
+  assert.equal(gemini.normalize(base('Notification', { notification_type: 'otra' })), null);
+});

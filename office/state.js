@@ -10,6 +10,12 @@ const AGENT_TOOLS = new Set(['Agent', 'Task']);
 const EARLY_TTL_MS = 5000;
 const MAX_EARLY = 20;
 
+// herramientas con las que un agente se queda esperando a que el usuario conteste
+const ASKING_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);
+// los hooks son procesos sueltos: el PreToolUse de lo que pide permiso puede llegar un poco después de la petición
+const LATE_TOOL_MS = 2000;
+const IRIS = 'iris';
+
 // aviso interno de que ha terminado un subagente o un proceso en segundo plano: no lo escribe el usuario
 const isTaskNotification = prompt => /^\s*<task-notification>/.test(prompt || '');
 const folderName = cwd => path.basename(cwd) || cwd; // en la raíz de una unidad basename está vacío
@@ -23,6 +29,7 @@ function settle(saved) {
     ...r,
     closed: true,
     term: null,
+    waiting: [],
     iris: { ...r.iris, status: r.board ? 'esperando' : 'fuera', lastTool: '' },
     agents: Object.fromEntries(Object.entries(r.agents || {}).map(([k, a]) => [k,
       a.status === 'trabajando' ? { ...a, status: 'terminado', endedAt: r.lastAt } : a]))
@@ -75,6 +82,7 @@ function createState({ saved, getTeams, getAgentConfig }) {
         turn: 0,
         iris: { status: 'esperando', task: '', lastTool: '', tools: 0 },
         agents: {},
+        waiting: [], // [{ who, tool, kind: 'permiso' | 'respuesta', at }]: quién espera al usuario
         tasks: [],
         log: []
       };
@@ -146,8 +154,26 @@ function createState({ saved, getTeams, getAgentConfig }) {
       .sort((x, y) => x.startedAt - y.startedAt)[0];
   }
 
+  // ---------- a quién tiene que contestar el usuario ----------
+  const whoIs = (ev, sub) => (sub ? sub.id : ev.agent_id || IRIS); // un agente sin puesto también cuenta
+  function wait(room, who, tool, kind) {
+    room.waiting = [...room.waiting.filter(w => w.who !== who), { who, tool: clip(tool, 60), kind, at: Date.now() }];
+  }
+  const stopWaiting = (room, who) => { room.waiting = room.waiting.filter(w => w.who !== who); };
+  /** Ese agente ha seguido: ya no espera, salvo que sea el aviso atrasado de lo mismo que pide permiso. */
+  function resume(room, who, tool) {
+    const w = room.waiting.find(x => x.who === who);
+    if (w && !(w.tool === clip(tool, 60) && Date.now() - w.at < LATE_TOOL_MS)) stopWaiting(room, who);
+  }
+
+  /** La respuesta puede llegar por dos avisos: vale más la de la herramienta que el último mensaje. */
+  function keepResult(a, text, fromTool) {
+    if (a && text && (fromTool || !a.result)) a.result = text;
+  }
+
   function finishAgent(room, a, ok) {
     if (!a || a.status !== 'trabajando') return;
+    stopWaiting(room, a.id);
     a.status = ok ? 'terminado' : 'fallido';
     a.endedAt = Date.now();
     log(room, `${a.name} ${ok ? 'terminó' : 'falló'}: ${a.description}`);
@@ -181,9 +207,12 @@ function createState({ saved, getTeams, getAgentConfig }) {
   function apply(ev) {
     const e = ev.hook_event_name;
     const room = getRoom(ev);
+    room.waiting ||= []; // salas guardadas por una versión anterior
     const tool = ev.tool_name || '';
     const input = ev.tool_input || {};
     const fromSub = findAgentByAgentId(room, ev.agent_id);
+    // si pidió permiso antes de tener puesto, a partir de ahora la petición es de su puesto
+    if (fromSub) room.waiting = room.waiting.map(w => (w.who === ev.agent_id ? { ...w, who: fromSub.id } : w));
 
     switch (e) {
       case 'SessionStart':
@@ -191,16 +220,21 @@ function createState({ saved, getTeams, getAgentConfig }) {
         break;
 
       case 'UserPromptSubmit':
+        stopWaiting(room, IRIS);
         if (isTaskNotification(ev.prompt)) { room.iris.status = 'revisando'; break; }
         room.turn += 1;
         room.iris.status = 'pensando';
+        room.iris.result = '';
         room.iris.task = clip(ev.prompt, 160);
         room.tasks.push({ turn: room.turn, text: room.iris.task, at: Date.now() });
         if (room.tasks.length > 20) room.tasks.shift();
         log(room, `Nueva tarea: ${room.iris.task}`);
         break;
 
-      case 'PreToolUse':
+      case 'PreToolUse': {
+        const who = whoIs(ev, fromSub);
+        if (ASKING_TOOLS.has(tool) && !room.board) wait(room, who, tool, 'respuesta');
+        else resume(room, who, tool);
         if (AGENT_TOOLS.has(tool)) {
           const type = input.subagent_type || 'general-purpose';
           const id = ev.tool_use_id || `a-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -234,6 +268,13 @@ function createState({ saved, getTeams, getAgentConfig }) {
           }
         }
         break;
+      }
+
+      case 'PermissionRequest': {
+        const who = whoIs(ev, fromSub);
+        if (!room.board) wait(room, who, tool, ASKING_TOOLS.has(tool) ? 'respuesta' : 'permiso');
+        break;
+      }
 
       case 'SubagentStart': {
         if (findAgentByAgentId(room, ev.agent_id)) break;
@@ -248,8 +289,8 @@ function createState({ saved, getTeams, getAgentConfig }) {
       }
 
       case 'SubagentStop':
-        if (fromSub) finishAgent(room, fromSub, true);
-        else if (ev.agent_id) holdEarly(room, ev);
+        if (fromSub) { keepResult(fromSub, ev.result, false); finishAgent(room, fromSub, true); }
+        else if (ev.agent_id) { stopWaiting(room, ev.agent_id); holdEarly(room, ev); }
         break;
 
       case 'PostToolUse':
@@ -257,9 +298,9 @@ function createState({ saved, getTeams, getAgentConfig }) {
           const a = agentOfCall(room, ev);
           // lanzado en segundo plano: devuelve al momento; se cierra con SubagentStop
           if (a && ev.async_launched) { a.background = true; if (ev.launched_agent_id) a.agentId = ev.launched_agent_id; }
-          else if (a && !a.background) finishAgent(room, a, true);
+          else if (a && !a.background) { keepResult(a, ev.result, true); finishAgent(room, a, true); }
           else if (!a && ev.tool_use_id) holdEarly(room, ev);
-        }
+        } else stopWaiting(room, whoIs(ev, fromSub)); // el usuario ya ha contestado
         break;
 
       case 'PostToolUseFailure':
@@ -267,19 +308,22 @@ function createState({ saved, getTeams, getAgentConfig }) {
           const a = agentOfCall(room, ev);
           if (a) finishAgent(room, a, false);
           else if (ev.tool_use_id) holdEarly(room, ev);
-        }
+        } else stopWaiting(room, whoIs(ev, fromSub));
         break;
 
       case 'Stop': {
         const working = Object.values(room.agents).some(x => x.status === 'trabajando');
         room.iris.status = working ? 'repartiendo' : 'esperando';
         room.iris.lastTool = '';
+        stopWaiting(room, IRIS);
+        if (ev.result) room.iris.result = ev.result;
         log(room, 'Iris ha terminado el turno');
         break;
       }
 
       case 'SessionEnd':
         room.closed = true;
+        room.waiting = [];
         room.iris.status = 'fuera';
         for (const a of Object.values(room.agents)) if (a.status === 'trabajando') finishAgent(room, a, true);
         log(room, 'Sesión cerrada');
@@ -311,6 +355,14 @@ function createState({ saved, getTeams, getAgentConfig }) {
     return room;
   }
 
+  /** El usuario ha contestado en la terminal de la oficina: hasta el siguiente aviso no se sabe más. @returns {object | null} la sala, si ha cambiado */
+  function answered(id) {
+    const room = state.rooms[id];
+    if (!room || !(room.waiting || []).length) return null;
+    room.waiting = room.waiting.slice(1); // el CLI enseña las peticiones de una en una
+    return room;
+  }
+
   // devuelve los ids de las salas caducadas, ya eliminadas
   function expire(now = Date.now()) {
     const old = Object.keys(state.rooms).filter(id => now - state.rooms[id].lastAt > ROOM_TTL_MS);
@@ -318,7 +370,7 @@ function createState({ saved, getTeams, getAgentConfig }) {
     return old;
   }
 
-  return { state, apply, expire };
+  return { state, apply, answered, expire };
 }
 
 module.exports = { createState, isTaskNotification };

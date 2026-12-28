@@ -233,7 +233,7 @@ const isOurs = h => !!h && typeof h.command === 'string' && /^node "[^"]*\/offic
 function codexHooks(command) {
   // sin async: no todas las versiones de Codex lo admiten, y hook.js termina en menos de medio segundo
   const handler = { type: 'command', command, timeout: 10 };
-  const events = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'SubagentStart', 'SubagentStop', 'Stop', 'SessionEnd'];
+  const events = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PermissionRequest', 'SubagentStart', 'SubagentStop', 'Stop', 'SessionEnd'];
   return {
     ...Object.fromEntries(events.map(e => [e, [{ hooks: [handler] }]])),
     PostToolUse: [{ matcher: 'Agent|spawn_agent', hooks: [handler] }]
@@ -243,7 +243,7 @@ function codexHooks(command) {
 /** Hooks de Gemini CLI. Timeout en milisegundos; Gemini espera a cada hook, así que corto. */
 function geminiHooks(command) {
   const handler = { name: 'agentopolis', type: 'command', command, timeout: 3000 };
-  const events = ['SessionStart', 'BeforeAgent', 'BeforeTool', 'AfterAgent', 'SessionEnd'];
+  const events = ['SessionStart', 'BeforeAgent', 'BeforeTool', 'Notification', 'AfterAgent', 'SessionEnd'];
   return {
     ...Object.fromEntries(events.map(e => [e, [{ hooks: [handler] }]])),
     AfterTool: [{ matcher: 'delegate_to_agent|codebase_investigator', hooks: [handler] }]
