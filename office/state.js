@@ -16,6 +16,14 @@ const ASKING_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);
 const LATE_TOOL_MS = 2000;
 const MAX_WAITING = 20;
 const IRIS = 'iris';
+// cómo puede acabar un agente según cómo está: los avisos llegan desordenados, y el final real puede corregir al supuesto
+const ENDINGS = {
+  trabajando: new Set(['terminado', 'fallido', 'interrumpido']),
+  interrumpido: new Set(['terminado', 'fallido'])
+};
+const ENDING_TEXT = { terminado: 'terminó', fallido: 'falló', interrumpido: 'quedó interrumpido' };
+// lo que se apunta a un agente por su agent_id: si el enlace era de otro puesto, va con él
+const LINKED_FIELDS = ['agentId', 'tools', 'lastTool', 'status', 'endedAt', 'result'];
 
 // aviso interno de que ha terminado un subagente o un proceso en segundo plano: no lo escribe el usuario
 const isTaskNotification = prompt => /^\s*<task-notification>/.test(prompt || '');
@@ -33,7 +41,7 @@ function settle(saved) {
     waiting: [],
     iris: { ...r.iris, status: r.board ? 'esperando' : 'fuera', lastTool: '' },
     agents: Object.fromEntries(Object.entries(r.agents || {}).map(([k, a]) => [k,
-      a.status === 'trabajando' ? { ...a, status: 'terminado', endedAt: r.lastAt } : a]))
+      a.status === 'trabajando' ? { ...a, status: 'interrumpido', endedAt: r.lastAt } : a]))
   }])) };
 }
 
@@ -151,8 +159,8 @@ function createState({ saved, getTeams, getAgentConfig }) {
     if (ev.tool_use_id) return room.agents[ev.tool_use_id];
     const type = (ev.tool_input && ev.tool_input.subagent_type) || null;
     return Object.values(room.agents)
-      .filter(a => a.status === 'trabajando' && !a.background && (!type || a.type === type))
-      .sort((x, y) => x.startedAt - y.startedAt)[0];
+      .filter(a => (a.status === 'trabajando' || (a.status === 'interrumpido' && a.turn === room.turn)) && !a.background && (!type || a.type === type))
+      .sort((x, y) => (y.status === 'trabajando') - (x.status === 'trabajando') || x.startedAt - y.startedAt)[0];
   }
 
   // ---------- a quién tiene que contestar el usuario ----------
@@ -172,12 +180,32 @@ function createState({ saved, getTeams, getAgentConfig }) {
     if (a && text && (fromTool || !a.result)) a.result = text;
   }
 
-  function finishAgent(room, a, ok) {
-    if (!a || a.status !== 'trabajando') return;
+  /**
+   * SubagentStart no dice qué llamada lo originó, así que dos agentes en paralelo pueden quedar cruzados.
+   * La respuesta de la herramienta sí trae el par exacto: se deshace el cruce con todo lo que se apuntó.
+   */
+  function confirmLink(room, a, agentId) {
+    const other = Object.values(room.agents).find(x => x !== a && x.agentId === agentId);
+    if (other && (other.linked || other.turn !== a.turn)) other.agentId = null; // reanudado: lo que hizo antes sigue siendo suyo
+    else if (other) {
+      const mine = LINKED_FIELDS.map(k => a[k]);
+      LINKED_FIELDS.forEach((k, i) => { a[k] = other[k]; other[k] = mine[i]; });
+      const swap = { [a.id]: other.id, [other.id]: a.id };
+      room.waiting = room.waiting.map(w => ({ ...w, who: swap[w.who] || w.who }));
+    }
+    a.agentId = agentId;
+    a.linked = true;
+  }
+
+  /** @param {'terminado' | 'fallido' | 'interrumpido'} status @param {boolean} [late] un fallo confirmado corrige también a «terminado» */
+  function finishAgent(room, a, status, late = false) {
+    if (!a) return;
+    const allowed = ENDINGS[a.status];
+    if (!(allowed && allowed.has(status)) && !(late && a.status === 'terminado' && status === 'fallido')) return;
     stopWaiting(room, a.id);
-    a.status = ok ? 'terminado' : 'fallido';
+    a.status = status;
     a.endedAt = Date.now();
-    log(room, `${a.name} ${ok ? 'terminó' : 'falló'}: ${a.description}`);
+    log(room, `${a.name} ${ENDING_TEXT[status]}: ${a.description}`);
     const stillWorking = Object.values(room.agents).some(x => x.status === 'trabajando');
     if (!stillWorking && room.iris.status === 'repartiendo') room.iris.status = 'revisando';
   }
@@ -290,16 +318,17 @@ function createState({ saved, getTeams, getAgentConfig }) {
       }
 
       case 'SubagentStop':
-        if (fromSub) { keepResult(fromSub, ev.result, false); finishAgent(room, fromSub, true); }
+        if (fromSub) { keepResult(fromSub, ev.result, false); finishAgent(room, fromSub, 'terminado'); }
         else if (ev.agent_id) { stopWaiting(room, ev.agent_id); holdEarly(room, ev); }
         break;
 
       case 'PostToolUse':
         if (AGENT_TOOLS.has(tool)) {
           const a = agentOfCall(room, ev);
+          if (a && ev.launched_agent_id) confirmLink(room, a, ev.launched_agent_id);
           // lanzado en segundo plano: devuelve al momento; se cierra con SubagentStop
-          if (a && ev.async_launched) { a.background = true; if (ev.launched_agent_id) a.agentId = ev.launched_agent_id; }
-          else if (a && !a.background) { keepResult(a, ev.result, true); finishAgent(room, a, true); }
+          if (a && ev.async_launched) a.background = true;
+          else if (a && !a.background) { keepResult(a, ev.result, true); finishAgent(room, a, 'terminado'); }
           else if (!a && ev.tool_use_id) holdEarly(room, ev);
         } else stopWaiting(room, whoIs(ev, fromSub)); // el usuario ya ha contestado
         break;
@@ -307,14 +336,14 @@ function createState({ saved, getTeams, getAgentConfig }) {
       case 'PostToolUseFailure':
         if (AGENT_TOOLS.has(tool)) {
           const a = agentOfCall(room, ev);
-          if (a) finishAgent(room, a, false);
+          if (a) finishAgent(room, a, 'fallido', true);
           else if (ev.tool_use_id) holdEarly(room, ev);
         } else stopWaiting(room, whoIs(ev, fromSub));
         break;
 
       case 'Stop': {
         // Iris no acaba el turno con un agente a medias, salvo que vaya en segundo plano: si queda alguno, se interrumpió
-        if (!room.board) for (const a of Object.values(room.agents)) if (!a.background) finishAgent(room, a, true);
+        if (!room.board) for (const a of Object.values(room.agents)) if (!a.background) finishAgent(room, a, 'interrumpido');
         const working = Object.values(room.agents).some(x => x.status === 'trabajando');
         room.iris.status = working ? 'repartiendo' : 'esperando';
         room.iris.lastTool = '';
@@ -328,7 +357,7 @@ function createState({ saved, getTeams, getAgentConfig }) {
         room.closed = true;
         room.waiting = [];
         room.iris.status = 'fuera';
-        for (const a of Object.values(room.agents)) if (a.status === 'trabajando') finishAgent(room, a, true);
+        for (const a of Object.values(room.agents)) finishAgent(room, a, 'interrumpido');
         log(room, 'Sesión cerrada');
         break;
 
@@ -347,8 +376,8 @@ function createState({ saved, getTeams, getAgentConfig }) {
         break;
 
       case 'WorkerEnd':
-        finishAgent(room, fromSub, ev.ok);
-        for (const a of Object.values(room.agents)) if (a.owner === ev.agent_id) finishAgent(room, a, true);
+        finishAgent(room, fromSub, ev.ok ? 'terminado' : 'fallido');
+        for (const a of Object.values(room.agents)) if (a.owner === ev.agent_id) finishAgent(room, a, 'terminado');
         if (room.iris.status !== 'pensando') room.iris.status = 'esperando';
         break;
 

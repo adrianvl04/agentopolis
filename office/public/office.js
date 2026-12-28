@@ -88,11 +88,13 @@ const STATUS = {
   esperando: { c: '#94a3b8', t: 'esperando' },
   terminado: { c: '#60a5fa', t: 'terminado' },
   fallido: { c: '#f87171', t: 'con error' },
+  interrumpido: { c: '#94a3b8', t: 'interrumpido' },
   permiso: { c: '#fbbf24', t: 'necesita tu permiso' },
   respuesta: { c: '#fbbf24', t: 'espera tu respuesta' },
   fuera: { c: '#64748b', t: 'fuera' }
 };
 const st = s => STATUS[s] || { c: '#94a3b8', t: s || '—' };
+const ENDED_ICON = { terminado: '✓', fallido: '✕', interrumpido: '⏸' };
 const isAsking = s => s === 'permiso' || s === 'respuesta';
 const ago = t => { const s = Math.max(0, Math.round((Date.now() - t) / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h`; };
 const hhmm = t => new Date(t).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -497,6 +499,16 @@ function goRest(e) {
   else walk(e, cafeRoute(CAFE_SPOTS[e.spot].at).slice(1), () => takeCafe(e));
 }
 
+/** Se le daba por terminado y no lo estaba (falló o sigue): vuelve a su mesa, esté donde esté. */
+function recall(e) {
+  const from = e.spot === null ? [] : cafeRoute(CAFE_SPOTS[e.spot].at).reverse().slice(1);
+  e.walk = e.next = null; e.spot = null;
+  carry(e, false);
+  if (e.at === 'desk') return;
+  e.at = 'fuera';
+  walk(e, [...from, ...deskRoute(seatXZ(e)).slice(from.length ? 1 : 0)], () => { takeSeat(e); paintLabel(e); });
+}
+
 /** Al volver de la ciudad cada uno está ya en su sitio: no se repiten los paseos que no se han visto. */
 function finishWalks() {
   for (const e of ents.values()) {
@@ -532,11 +544,12 @@ function syncEntities(room) {
       placeLabel(e.label, person); // sin esperar al siguiente fotograma, que la dejaría un instante en la esquina
     }
     const finished = a.status === 'terminado' && e.agent && e.agent.status === 'trabajando';
+    const recalled = a.status !== 'terminado' && e.agent && e.agent.status === 'terminado';
     e.agent = a; e.shown = statusOf(room, a.id);
-    if (finished) deliver(e);
+    if (finished) deliver(e); else if (recalled) recall(e);
     const col = colorFor(a.name), working = a.status === 'trabajando', kind = activityOf(a.lastTool);
     if (e.at === 'desk') lightRing(e);
-    desk.screen.show(isAsking(e.shown) ? 'espera' : working ? kind : a.status === 'fallido' ? 'fallido' : 'terminado');
+    desk.screen.show(isAsking(e.shown) ? 'espera' : working ? kind : a.status);
     if (a.status === 'fallido' && a.turn === room.turn) desk.beacon.visible = true; // como la luz roja de la ciudad
     if (a.status === 'trabajando' && !e.link) e.link = makeLink(desk, col);
     if (a.status !== 'trabajando' && e.link) { dropLink(e.link); e.link = null; }
@@ -745,7 +758,7 @@ function cardData(room) {
   if (kind === 'board') {
     const { agents, done, total } = turnProgress(room), of = test => agents.filter(test).map(personOf(room));
     const waits = [...(waitingFor(room, IRIS) ? [{ id: IRIS, name: 'Iris', status: st(statusOf(room, IRIS)) }] : []), ...Object.values(room.agents).filter(a => waitingFor(room, a.id)).map(personOf(room))];
-    const lists = [['Te esperan', waits], ['Ha fallado', of(a => a.status === 'fallido')], ['En marcha', of(a => a.status === 'trabajando' && !waitingFor(room, a.id))], ['Terminado', of(a => a.status === 'terminado')]];
+    const lists = [['Te esperan', waits], ['Ha fallado', of(a => a.status === 'fallido')], ['En marcha', of(a => a.status === 'trabajando' && !waitingFor(room, a.id))], ['Interrumpido', of(a => a.status === 'interrumpido')], ['Terminado', of(a => a.status === 'terminado')]];
     return { key: 'board', title: 'Resumen', subtitle: room.project, task: room.iris.task, progress: total ? { done, total } : undefined,
       lists: lists.filter(([, people]) => people.length).map(([title, people]) => ({ title, people })), empty: room.iris.task || total ? '' : 'Todavía no hay tareas.', newTask: true };
   }
@@ -883,7 +896,7 @@ function renderPanels() {
   html += agents.map(a => {
     const running = a.status === 'trabajando';
     const time = running ? `<span data-since="${Number(a.startedAt)}"></span>` : (a.endedAt ? `${Math.round((a.endedAt - a.startedAt) / 1000)}s` : '');
-    return `<div class="task ${waitingFor(cur, a.id) ? 'ask' : ''}" ${row(a.id)} title="${esc(a.prompt)}"><div class="h"><span>${esc(a.description)}</span><span style="color:${st(a.status).c}">${running ? '⏳' : a.status === 'fallido' ? '✕' : '✓'} ${time}</span></div><div class="who">${esc(a.name)} · ${esc(a.type)}${a.tools ? ` · ${a.tools} acciones` : ''}</div><div class="bar ${running ? 'run' : ''} ${a.status === 'fallido' ? 'fail' : ''}"><b style="width:100%"></b></div></div>`;
+    return `<div class="task ${waitingFor(cur, a.id) ? 'ask' : ''}" ${row(a.id)} title="${esc(a.prompt)}"><div class="h"><span>${esc(a.description)}</span><span style="color:${st(a.status).c}">${running ? '⏳' : ENDED_ICON[a.status] || ''} ${time}</span></div><div class="who">${esc(a.name)} · ${esc(a.type)}${a.tools ? ` · ${a.tools} acciones` : ''}</div><div class="bar ${running ? 'run' : ''} ${a.status === 'fallido' ? 'fail' : ''}"><b style="width:100%${a.status === 'interrumpido' ? `;background:${st(a.status).c}` : ''}"></b></div></div>`;
   }).join('');
   if (!agents.length) html += `<div class="empty">${cur.iris.status === 'esperando' ? 'Sin tareas delegadas. Iris está libre.' : 'Iris trabaja sola en esta tarea (no ha hecho falta repartir).'}</div>`;
   setRows($('#tasks'), html);

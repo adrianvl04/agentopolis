@@ -58,7 +58,7 @@ test('al volver a abrir la aplicación no quedan agentes trabajando para siempre
   const s = newState();
   s.apply(ev('PreToolUse', agentCall));
   const again = newState(JSON.parse(JSON.stringify(s.state)));
-  assert.equal(again.state.rooms.s1.agents.t1.status, 'terminado');
+  assert.equal(again.state.rooms.s1.agents.t1.status, 'interrumpido');
   assert.equal(again.state.rooms.s1.closed, true);
   assert.equal(again.apply(ev('SessionStart')).iris.status, 'esperando');
 });
@@ -308,6 +308,53 @@ test('los eventos que adelantan a su PreToolUse no dejan al agente colgado', () 
   assert.equal(statusAfter([['PostToolUseFailure', agentCall], pre]), 'fallido');
 });
 
+test('un fallo que llega tarde corrige al «terminado», y no al revés', () => {
+  const pre = ['PreToolUse', agentCall], begin = ['SubagentStart', start], stop = ['SubagentStop', start], fail = ['PostToolUseFailure', agentCall];
+  assert.equal(statusAfter([pre, begin, stop, fail]), 'fallido');
+  assert.equal(statusAfter([pre, begin, fail, stop]), 'fallido');
+  assert.equal(statusAfter([pre, begin, stop, ['Stop']]), 'terminado');
+});
+
+test('lo que se queda a medias sale interrumpido, salvo que llegue después su final', () => {
+  const pre = ['PreToolUse', agentCall], begin = ['SubagentStart', start];
+  for (const end of ['Stop', 'SessionEnd']) {
+    assert.equal(statusAfter([pre, begin, [end]]), 'interrumpido');
+    assert.equal(statusAfter([pre, begin, [end], ['SubagentStop', start]]), 'terminado');
+    assert.equal(statusAfter([pre, begin, [end], ['PostToolUse', agentCall]]), 'terminado');
+    assert.equal(statusAfter([pre, begin, [end], ['PostToolUseFailure', agentCall]]), 'fallido');
+  }
+  assert.equal(statusAfter([pre, ['PostToolUse', post], ['Stop']]), 'trabajando', 'en segundo plano sigue');
+});
+
+test('dos agentes iguales cuyos inicios llegan invertidos acaban cada uno con lo suyo', () => {
+  const call = id => ({ ...agentCall, tool_use_id: id });
+  for (const background of [false, true]) {
+    const s = newState(), run = (name, extra) => s.apply(ev(name, extra));
+    const back = n => run('PostToolUse', { ...call(`t${n}`), launched_agent_id: `ag${n}`, ...(background ? { async_launched: true } : { result: `informe ${n}` }) });
+    run('PreToolUse', call('t1')); run('PreToolUse', call('t2'));
+    for (const id of ['ag2', 'ag1']) run('SubagentStart', { ...start, agent_id: id });
+    run('PreToolUse', { tool_name: 'Read', agent_id: 'ag2' });
+    const { agents, waiting } = run('PermissionRequest', { tool_name: 'Bash', agent_id: 'ag1' });
+    assert.equal(waiting[0].who, 't2', 'cruzados hasta que contesta la herramienta');
+    if (background) back(2);
+    run('SubagentStop', { agent_id: 'ag2', result: 'fin 2' });
+    if (!background) back(2);
+    assert.deepEqual([agents.t1.agentId, agents.t1.status, agents.t1.tools, agents.t1.result], ['ag1', 'trabajando', 0, undefined]);
+    assert.deepEqual([agents.t2.agentId, agents.t2.status, agents.t2.tools, agents.t2.result], ['ag2', 'terminado', 1, background ? 'fin 2' : 'informe 2']);
+    assert.deepEqual(asks(s.state.rooms.s1), [['t1', 'Bash', 'permiso']]);
+    back(1); run('SubagentStop', { agent_id: 'ag1' });
+    assert.equal(agents.t1.status, 'terminado');
+  }
+});
+
+test('un agente reanudado con el mismo identificador no se lleva lo que hizo antes', () => {
+  const s = newState(), back = id => ({ ...agentCall, tool_use_id: id, launched_agent_id: 'ag1', result: id });
+  s.apply(ev('PreToolUse', agentCall)); s.apply(ev('SubagentStart', start)); s.apply(ev('PostToolUse', back('t1')));
+  s.apply(ev('PreToolUse', { ...agentCall, tool_use_id: 't2' }));
+  const { agents } = s.apply(ev('PostToolUse', back('t2')));
+  assert.deepEqual([agents.t1.status, agents.t1.result, agents.t2.status, agents.t2.result], ['terminado', 't1', 'terminado', 't2']);
+});
+
 test('un evento adelantado no se aplica a otro agente ni pasado su plazo', t => {
   const s = newState();
   s.apply(ev('SubagentStart', { agent_id: 'ag9', agent_type: 'Explore' }));
@@ -387,7 +434,7 @@ test('si se interrumpe a un agente que pedía permiso, no se queda esperando par
   s.apply(ev('UserPromptSubmit', { prompt: 'sigue' }));
   assert.equal(room.waiting.length, 0);
   s.apply(ev('Stop'));
-  assert.deepEqual([room.agents.t1.status, room.iris.status], ['terminado', 'esperando']);
+  assert.deepEqual([room.agents.t1.status, room.iris.status], ['interrumpido', 'esperando']);
 });
 
 test('una avalancha de avisos no infla el estado', () => {
