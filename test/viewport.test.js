@@ -76,3 +76,11 @@ test('el modo foco los pliega siempre, salvo que se abran a mano', async () => {
   assert.equal(isFolded({ manual: 'open', focus: true, hasAgents: false }), false);
   assert.equal(isFolded({ manual: 'closed', focus: false, hasAgents: true }), true);
 });
+
+test('los rótulos de la ciudad no se pisan ni se salen de la ventana', async () => {
+  const { stackLabels } = await load();
+  assert.deepEqual(stackLabels([200, 300, 400], 30, 100, 800), [200, 300, 400], 'si caben no se mueven');
+  assert.deepEqual(stackLabels([200, 205, 210], 30, 100, 800), [200, 230, 260]);
+  assert.deepEqual(stackLabels([-50, 10, 790, 900], 30, 100, 800), [100, 130, 770, 800]);
+  assert.deepEqual(stackLabels([], 30, 100, 800), []);
+});

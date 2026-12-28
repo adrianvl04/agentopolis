@@ -88,7 +88,12 @@ const terminals = createTerminals({
   env: process.env,
   emit,
   getRoom: id => rooms[id],
-  onChange: () => emitProjects()
+  roomsOf: term => Object.values(rooms).filter(r => r.term === term && !r.closed),
+  onChange: () => emitProjects(),
+  onAnswer: id => {
+    const room = office.answered(id);
+    if (room) { emit({ type: 'room', room }); emitProjects(); save(); }
+  }
 });
 
 const artist = createLogoArtist({ execFile, claudePath: () => findClaude(os.homedir()), env: process.env, cwd: DATA, emit });
@@ -136,6 +141,12 @@ function openTerminal({ key, mode, provider, cols, rows: lines }) {
   else emit({ type: 'term:error', key, text: 'Ese proyecto ya no está en la oficina. Vuelve a añadirlo.' });
 }
 
+function sendTask({ key, text, provider, cols, rows: lines, force }) {
+  const p = projects().find(x => x.key === key);
+  if (p) terminals.task({ key: p.key, cwd: p.cwd, text, provider: providers.get(provider) ? provider : providers.DEFAULT, cols, rows: lines, force: force === true });
+  else emit({ type: 'term:error', key, text: 'Ese proyecto ya no está en la oficina. Vuelve a añadirlo.' });
+}
+
 // si se perdería trabajo, antes pregunta la página (que repite la orden con force)
 function closeTerminal({ key, force }) {
   if (!force && terminals.busyKeys().includes(key)) emit({ type: 'term:confirm', key });
@@ -161,6 +172,8 @@ const HANDLERS = {
     artist.cancel(); // la página acaba de cargarse: ya nadie espera ese dibujo
     emit({ type: 'snapshot', rooms, projects: projects() });
     for (const t of terminals.replay()) emit({ type: 'term:opened', ...t });
+    terminals.dropQueued(); // la pregunta de qué terminal cerrar se ha perdido al recargar
+    for (const t of terminals.heldTasks()) emit({ type: 'term:task:held', ...t });
     queue.publish();
     if (warning) emit(warning);
   },
@@ -172,6 +185,9 @@ const HANDLERS = {
   addProject: m => addProject(m.path),
   removeProject: m => removeProject(m.key),
   'term:open': openTerminal,
+  'term:task': sendTask,
+  'term:task:drop': m => terminals.dropTask(m.key),
+  'term:task:cancel': m => terminals.cancelTask(m.key),
   'term:write': m => terminals.write(m.key, m.data),
   'term:resize': m => terminals.resize(m.key, m.cols, m.rows),
   'term:close': closeTerminal,

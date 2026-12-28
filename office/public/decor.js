@@ -1,6 +1,7 @@
 // Decoración configurable de la oficina: cartel de marca, zonas de equipo y accesorios.
 // Todo sale de la configuración (office.json y estilo); si falta algo, no se dibuja.
 import * as THREE from './vendor/three.module.min.js';
+import { shared } from './mesh.js';
 
 const SPARK = 'M12 0c.6 5.9 5.5 10.8 11.4 11.4v.2C17.5 12.2 12.6 17.1 12 23h-.2C11.2 17.1 6.3 12.2.4 11.6v-.2C6.3 10.8 11.2 5.9 11.8 0h.2Z';
 
@@ -26,7 +27,7 @@ function loadImage(src) {
 
 const FONT_WAIT_MS = 2500;
 /** Espera a que las fuentes indicadas estén cargadas (con tope), para no pintar con la de reserva. */
-function fontsReady(specs) {
+export function fontsReady(specs) {
   if (!document.fonts) return Promise.resolve();
   const load = Promise.all(specs.map(s => document.fonts.load(s).catch(() => {})));
   return Promise.race([load, new Promise(r => setTimeout(r, FONT_WAIT_MS))]);
@@ -38,7 +39,7 @@ function fitSize(size, maxW, measure, min = 10) {
   return w <= maxW ? size : Math.max(min, Math.floor(size * maxW / w));
 }
 
-function canvasTexture(w, h, draw) {
+export function canvasTexture(w, h, draw) {
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
   draw(c.getContext('2d'), w, h);
@@ -108,14 +109,15 @@ export async function brandSign(scene, brand, theme, at) {
 }
 
 /**
- * Alfombra y letrero flotante de cada equipo sobre su isla de puestos.
+ * Alfombra de cada equipo con su nombre pintado en el suelo, donde no lo tapan las etiquetas de los agentes.
  * @param {THREE.Scene} scene
  * @param {Array<{ label: string, color: string, pod: number }>} teams
  * @param {Array<[number, number]>} pods centro [x, z] de cada isla
  */
+const NAME = { w: 5.6, h: 0.96 }; // rótulo del equipo, a continuación de la alfombra
 export async function teamZones(scene, teams, pods, theme) {
   const font = theme.font || 'sans-serif';
-  await fontsReady([`700 52px ${font}`]);
+  await fontsReady([`800 118px ${font}`]);
   for (const t of teams || []) {
     const p = pods[t.pod];
     if (!p) continue;
@@ -128,19 +130,15 @@ export async function teamZones(scene, teams, pods, theme) {
     edge.rotation.x = -Math.PI / 2; edge.position.set(px, 0.058, pz - 0.15);
     scene.add(edge);
 
-    const tex = canvasTexture(512, 128, (ctx, w, h) => {
-      ctx.fillStyle = 'rgba(11,11,15,.88)';
-      ctx.beginPath(); ctx.roundRect(4, 4, w - 8, h - 8, 60); ctx.fill();
-      ctx.strokeStyle = t.color; ctx.lineWidth = 6; ctx.stroke();
-      ctx.fillStyle = t.color; ctx.beginPath(); ctx.arc(70, h / 2, 16, 0, Math.PI * 2); ctx.fill();
-      const text = String(t.label ?? '');
-      const size = fitSize(52, w - 104 - 40, s => { ctx.font = `700 ${s}px ${font}`; return ctx.measureText(text).width; });
-      ctx.font = `700 ${size}px ${font}`; ctx.fillStyle = '#ffffff'; ctx.textBaseline = 'middle';
-      ctx.fillText(text, 104, h / 2 + 2);
+    const tex = canvasTexture(1024, 176, (ctx, w, h) => {
+      ctx.fillStyle = t.color; ctx.beginPath(); ctx.roundRect(0, -40, w, h + 40, 36); ctx.fill();
+      const text = String(t.label ?? ''), font1 = s => `800 ${s}px ${font}`;
+      const size = fitSize(118, w - 90, s => { ctx.font = font1(s); return ctx.measureText(text).width; });
+      ctx.font = font1(size); ctx.fillStyle = inkFor(t.color); ctx.textBaseline = 'middle';
+      ctx.fillText(text, 45, h / 2 + 4);
     });
-    const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, toneMapped: false, depthWrite: false }));
-    label.scale.set(3.4, 0.85, 1);
-    label.position.set(px, 2.9, pz - 0.4);
+    const label = new THREE.Mesh(new THREE.PlaneGeometry(NAME.w, NAME.h), new THREE.MeshBasicMaterial({ map: tex, transparent: true, toneMapped: false, depthWrite: false }));
+    label.rotation.x = -Math.PI / 2; label.position.set(px - 4.2 + NAME.w / 2, 0.064, pz + 1.55 + NAME.h / 2);
     scene.add(label);
   }
 }
@@ -154,7 +152,7 @@ export async function teamZones(scene, teams, pods, theme) {
 // materiales compartidos por color: todos los personajes reutilizan los mismos
 const accessoryMats = new Map();
 function accessoryMat(color) {
-  if (!accessoryMats.has(color)) accessoryMats.set(color, new THREE.MeshStandardMaterial({ color, roughness: 0.6 }));
+  if (!accessoryMats.has(color)) accessoryMats.set(color, shared(new THREE.MeshStandardMaterial({ color, roughness: 0.6 })));
   return accessoryMats.get(color);
 }
 

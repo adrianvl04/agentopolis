@@ -33,6 +33,17 @@ export function frustum({ w, h, rect, viewSize, roomAspect = ROOM_ASPECT }) {
 }
 
 /**
+ * Alturas para una columna de rótulos: cada uno lo más cerca posible de la suya, sin pisarse y dentro de [min, max].
+ * @param {number[]} ys alturas deseadas, de arriba abajo
+ */
+export function stackLabels(ys, gap, min, max) {
+  const out = [];
+  for (const y of ys) out.push(Math.max(y, out.length ? out.at(-1) + gap : min));
+  for (let i = out.length - 1, limit = max; i >= 0; i--, limit = out[i + 1] - gap) out[i] = Math.min(out[i], limit);
+  return out;
+}
+
+/**
  * ¿Va plegado un panel lateral? Lo que el usuario haga a mano manda; si no, el modo foco
  * los pliega y, sin modo foco, se pliegan solos mientras no haya subagentes que mostrar.
  * @param {{ manual: 'open'|'closed'|null, focus: boolean, hasAgents: boolean }} s
