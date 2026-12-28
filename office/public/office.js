@@ -1,6 +1,10 @@
 // Oficina Virtual: escena isométrica 3D + paneles en directo.
 import * as THREE from './vendor/three.module.min.js';
 import { brandSign, teamZones, addAccessory, inkFor } from './decor.js';
+import { mat, box as addBox } from './mesh.js';
+import { ACTIVITIES, activityOf, turnProgress, floorsOf, lightAt, deskRoute, cafeRoute } from './model.js';
+import { makeScreen, makeBeacon, pulseBeacons, createLamps, createBoard, addCafe, addShelf, addPlant, CAFE_SPOTS } from './furniture.js';
+import { createCity } from './city.js';
 import { connected, loadConfig, on, pickFolder, send } from './bridge.js';
 import { showProject } from './terminal.js';
 import { freeRect, frustum, isFolded } from './viewport.js';
@@ -102,18 +106,31 @@ const scene = new THREE.Scene();
 
 // la cámara sobrevive a la recarga por cambio de office.json
 const CAM_KEY = 'agentopolis.camera';
-let viewSize = 30, theta = Math.PI / 4, phi = 0.62;
+// una cámara por vista; en la ciudad, la altura y el tamaño dependen del edificio hasta que se toque la rueda
+const cams = {
+  office: { viewSize: 30, theta: Math.PI / 4, phi: 0.62, targetY: 0 },
+  city: { viewSize: 40, theta: Math.PI / 4, phi: 0.5, targetY: 0, zoomed: false }
+};
+let view = 'office';
+let viewChosen = false; // ya se sabe con qué vista se abre
+const inCity = () => view === 'city';
+const validCam = c => c && ['viewSize', 'theta', 'phi', 'targetY'].every(k => Number.isFinite(c[k]));
 try {
-  const c = JSON.parse(sessionStorage.getItem(CAM_KEY) || 'null');
+  const saved = JSON.parse(sessionStorage.getItem(CAM_KEY) || 'null');
   sessionStorage.removeItem(CAM_KEY); // solo para la recarga por config, no para un F5 manual
-  if (c && [c.viewSize, c.theta, c.phi].every(Number.isFinite)) ({ viewSize, theta, phi } = c);
+  if (saved && validCam(saved.office) && validCam(saved.city)) {
+    Object.assign(cams.office, saved.office); Object.assign(cams.city, saved.city);
+    if (saved.view === 'city') view = 'city';
+    viewChosen = true;
+  }
 } catch { /* sin sessionStorage: cámara por defecto */ }
-const saveCamera = () => { try { sessionStorage.setItem(CAM_KEY, JSON.stringify({ viewSize, theta, phi })); } catch { /* ignorado */ } };
+const saveCamera = () => { try { sessionStorage.setItem(CAM_KEY, JSON.stringify({ view, ...cams, city: { ...cams.city, ...(tween && tween.from) } })); } catch { /* ignorado */ } };
 const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 300);
 function placeCamera() {
-  const r = 60;
-  camera.position.set(r * Math.cos(phi) * Math.sin(theta), r * Math.sin(phi), r * Math.cos(phi) * Math.cos(theta));
-  camera.lookAt(0, 0, 0);
+  const r = 90, { theta, phi, targetY } = cams[view];
+  camera.position.set(r * Math.cos(phi) * Math.sin(theta), targetY + r * Math.sin(phi), r * Math.cos(phi) * Math.cos(theta));
+  camera.lookAt(0, targetY, 0);
+  camera.updateMatrixWorld();
 }
 // la escena se centra en el hueco que dejan la cabecera, los paneles y la terminal
 const boxOf = el => (el && el.getClientRects().length ? el.getBoundingClientRect() : null); // null si está oculto
@@ -122,8 +139,10 @@ function resize() {
   const w = innerWidth, h = innerHeight;
   if (!w || !h) return; // ventana minimizada: no hay hueco que encuadrar
   if (lastSize !== `${w}x${h}`) { lastSize = `${w}x${h}`; renderer.setSize(w, h, false); }
-  const rect = freeRect({ w, h, header: boxOf($('header')), left: boxOf($('#left')), right: boxOf($('#right')), term: boxOf($('#term')) || boxOf($('#talk')) });
-  Object.assign(camera, frustum({ w, h, rect, viewSize }));
+  const header = boxOf($('header'));
+  const rect = freeRect(inCity() ? { w, h, header } // paneles y terminal están ocultos
+    : { w, h, header, left: boxOf($('#left')), right: boxOf($('#right')), term: boxOf($('#term')) || boxOf($('#talk')) });
+  Object.assign(camera, frustum({ w, h, rect, viewSize: cams[view].viewSize }));
   camera.updateProjectionMatrix();
 }
 addEventListener('resize', () => { resize(); wake(); });
@@ -136,20 +155,39 @@ const relayout = new ResizeObserver(() => {
 for (const s of ['#left', '#right', '#term', '#talk']) relayout.observe($(s));
 placeCamera(); resize();
 
-// controles: arrastrar gira, rueda acerca
+// controles: arrastrar gira, rueda acerca y, en la ciudad, un clic entra en la planta
+const CLICK_PX = 5;
 let drag = null;
-canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, t: theta, p: phi }; canvas.setPointerCapture(e.pointerId); });
+const ndcOf = e => new THREE.Vector2(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2);
+canvas.addEventListener('pointerdown', e => { const { theta, phi } = cams[view]; drag = { x: e.clientX, y: e.clientY, theta, phi, moved: false }; canvas.setPointerCapture(e.pointerId); });
 canvas.addEventListener('pointermove', e => {
-  if (!drag) return;
-  theta = drag.t - (e.clientX - drag.x) * 0.006;
-  phi = Math.min(1.35, Math.max(0.25, drag.p + (e.clientY - drag.y) * 0.004));
+  if (!drag) { if (inCity()) hoverFloor(city.pick(ndcOf(e), camera)); return; }
+  if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < CLICK_PX) return;
+  drag.moved = true;
+  cams[view].theta = drag.theta - (e.clientX - drag.x) * 0.006;
+  cams[view].phi = Math.min(1.35, Math.max(0.25, drag.phi + (e.clientY - drag.y) * 0.004));
   placeCamera(); wake();
 });
-canvas.addEventListener('pointerup', () => { drag = null; });
-canvas.addEventListener('wheel', e => { viewSize = Math.min(60, Math.max(12, viewSize * (e.deltaY > 0 ? 1.1 : 0.9))); resize(); wake(); }, { passive: true });
+canvas.addEventListener('pointerup', e => {
+  const click = drag && !drag.moved && e.button === 0;
+  drag = null;
+  if (!click || !inCity()) return;
+  const key = city.pick(ndcOf(e), camera);
+  if (key) enterFloor(key);
+});
+canvas.addEventListener('pointercancel', () => { drag = null; });
+canvas.addEventListener('pointerleave', () => hoverFloor(null));
+function zoom(e) {
+  const cam = cams[view];
+  cam.viewSize = Math.min(inCity() ? 80 : 60, Math.max(12, cam.viewSize * (e.deltaY > 0 ? 1.1 : 0.9)));
+  if (inCity()) cam.zoomed = true;
+  resize(); wake();
+}
+for (const s of ['#scene', '#cityLabels']) $(s).addEventListener('wheel', zoom, { passive: true });
 
 // luces
-scene.add(new THREE.HemisphereLight(T.hemiLight[0], T.hemiLight[1], T.hemiLight[2]));
+const hemi = new THREE.HemisphereLight(...T.hemiLight);
+scene.add(hemi);
 const sun = new THREE.DirectionalLight(T.sunLight[0], T.sunLight[1]);
 sun.position.set(14, 26, 10);
 sun.castShadow = true;
@@ -158,24 +196,19 @@ Object.assign(sun.shadow.camera, { left: -22, right: 22, top: 22, bottom: -22, n
 sun.shadow.bias = -0.0005;
 scene.add(sun);
 
-const mat = (c, o = {}) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.8, ...o });
-function box(w, h, d, m, x = 0, y = 0, z = 0, parent = scene) {
-  const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
-  b.position.set(x, y, z); b.castShadow = true; b.receiveShadow = true;
-  parent.add(b); return b;
-}
+const box = (w, h, d, m, x = 0, y = 0, z = 0, parent = scene) => addBox(parent, w, h, d, m, x, y, z);
 
 // planta
 const W = 28, D = 22;
 box(W + 0.8, 0.5, D + 0.8, mat(T.plinth), 0, -0.3, 0);          // zócalo
 const floor = box(W, 0.1, D, mat(T.floor), 0, 0, 0);            // suelo
 floor.castShadow = false;
-// muros traseros con ventanas (la central deja sitio al cartel de la marca)
+// muros traseros con ventanas (las centrales dejan sitio a la pizarra y al cartel de la marca)
 const wallM = mat(T.wall), winM = mat(T.window, { emissive: T.windowGlow, emissiveIntensity: 0.25 });
 box(0.35, 3.2, D, wallM, -W / 2, 1.6, 0);
 box(W, 3.2, 0.35, wallM, 0, 1.6, -D / 2);
 for (let i = -2; i <= 2; i++) {
-  box(0.05, 1.1, 2.2, winM, -W / 2 + 0.2, 2.0, i * 4.2);
+  if (i !== 0) box(0.05, 1.1, 2.2, winM, -W / 2 + 0.2, 2.0, i * 4.2);
   if (i !== 0 || !BRAND.name) box(2.6, 1.1, 0.05, winM, i * 5.2, 2.0, -D / 2 + 0.2);
 }
 const decorReady = () => { markShadows(); wake(); };
@@ -184,16 +217,12 @@ brandSign(scene, BRAND, T, { x: 0, y: 1.95, z: -D / 2 + 0.2, w: 5.6, h: 1.4 }).t
 const laneCols = T.lanes.length >= 4 ? T.lanes.slice(0, 4) : [...T.lanes, ...T.lanes].slice(0, 4);
 laneCols.forEach((c, i) => box(W - 2, 0.02, 0.06, mat(c, { emissive: c, emissiveIntensity: 0.3 }), 0, 0.06, -1.6 + i * 0.12 + (i > 1 ? 3 : 0)).castShadow = false);
 
-// plantas
-function plant(x, z) {
-  box(0.5, 0.5, 0.5, mat('#c2703d'), x, 0.3, z);
-  const leaves = new THREE.Mesh(new THREE.IcosahedronGeometry(0.55, 0), mat('#3f9d58', { flatShading: true }));
-  leaves.position.set(x, 0.95, z); leaves.castShadow = true; scene.add(leaves);
-}
-[[-13, -10], [13, -10], [-13, 10], [13, 10], [-13, 0]].forEach(([x, z]) => plant(x, z));
-// sofá y fotocopiadora
-box(2.6, 0.5, 0.9, mat('#8a9bb0'), -9.5, 0.35, 10.2); box(2.6, 0.7, 0.25, mat('#7a8ba0'), -9.5, 0.7, 10.6);
-box(1, 1.1, 0.8, mat('#5f6b78'), 10.5, 0.6, 10.2);
+const board = createBoard(scene, T, { x: -W / 2 + 0.26, y: 1.85, z: 0, w: 5.7, h: 2.47 });
+board.ready.then(decorReady);
+[[-13, -10], [13, -10], [-13, 10], [13, 10], [-13, 3.6]].forEach(([x, z]) => addPlant(scene, x, z));
+for (const x of [-10.4, 10.4]) addShelf(scene, T, x, -D / 2 + 0.5);
+addCafe(scene, T);
+box(1, 1.1, 0.8, mat('#5f6b78'), 10.5, 0.6, 10.2); box(0.8, 0.06, 0.5, mat('#dfe5ea'), 10.5, 1.18, 10.2); // fotocopiadora
 
 // mesa de reuniones central
 const tableM = mat(T.wood), chairM = mat(T.chair), legM = mat(T.woodDark);
@@ -231,16 +260,17 @@ for (const [px, pz] of pods) {
     box(0.1, 0.9, 1.0, metalM, x + 1.0, 0.45, z + 0.35);
     box(0.9, 0.55, 0.06, monitorM, x, 1.38, z + 0.7);                         // monitor
     box(0.12, 0.25, 0.12, monitorM, x, 1.1, z + 0.7);
-    const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.45), new THREE.MeshStandardMaterial({ color: '#0b1220', emissive: '#0b1220', emissiveIntensity: 1 }));
-    screen.position.set(x, 1.38, z + 0.66); screen.rotation.y = Math.PI; scene.add(screen);
+    const screen = makeScreen(scene, x, z + 0.7), beacon = makeBeacon(scene, x, z + 0.35);
     box(0.5, 0.03, 0.18, keyM, x, 1.02, z + 0.15);                            // teclado
     box(0.65, 0.1, 0.65, chairM, x, 0.55, z - 0.55);                          // silla
     box(0.65, 0.75, 0.1, chairM, x, 0.95, z - 0.9);
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.75, 32), new THREE.MeshBasicMaterial({ color: '#64748b', transparent: true, opacity: 0 }));
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.75, 32), new THREE.MeshBasicMaterial({ color: '#64748b', transparent: true, opacity: 0, depthWrite: false }));
     ring.rotation.x = -Math.PI / 2; ring.position.set(x, 0.07, z - 0.55); scene.add(ring);
-    DESKS.push({ seat: new THREE.Vector3(x, 0, z - 0.55), screen, ring, target: new THREE.Vector3(x, 1.4, z + 0.5) });
+    DESKS.push({ at: [x, z], seat: new THREE.Vector3(x, 0, z - 0.55), screen, beacon, ring, target: new THREE.Vector3(x, 1.4, z + 0.5) });
   }
 }
+
+const lamps = createLamps(scene, DESKS.map(d => d.at), T);
 
 // ---------------------------------------------------------------- personas
 function makePerson(name, { boss = false } = {}) {
@@ -303,7 +333,7 @@ const irisRing = new THREE.Mesh(new THREE.RingGeometry(0.6, 0.82, 32), new THREE
 irisRing.rotation.x = -Math.PI / 2; irisRing.position.set(IRIS_POS.x, 0.07, IRIS_POS.z); scene.add(irisRing);
 
 // ---------------------------------------------------------------- etiquetas HTML
-const labelsEl = $('#labels');
+const labelsEl = $('#labels'), cityLabelsEl = $('#cityLabels');
 function makeLabel(boss) { const d = document.createElement('div'); d.className = 'lbl' + (boss ? ' boss' : ''); labelsEl.appendChild(d); return d; }
 const irisLabel = makeLabel(true);
 const tmpV = new THREE.Vector3();
@@ -332,6 +362,7 @@ function currentRoom() {
   return rooms[p.rooms.includes(session) ? session : p.rooms[0]] || null;
 }
 function select(key) {
+  if (inCity()) setView('office');
   selected = key; session = null;
   if (key === GENERAL) { refresh(); return; } // no se recuerda: la oficina se abre siempre en un proyecto
   if (key) localStorage.setItem('oficina.project', key); else localStorage.removeItem('oficina.project');
@@ -346,33 +377,105 @@ function seatFor(di) {
   return { slot, seat: DESKS[di].seat.clone().add(new THREE.Vector3(side * step * 0.7, 0, slot ? -0.5 : 0)) };
 }
 
+// recorridos: una lista de puntos que se camina a paso constante; al llegar, onEnd
+const WALK_SPEED = 7; // unidades por segundo
+const HANDOFF_MS = 700; // lo que tarda en dejar el resultado
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const folderMat = mat('#f6d27a');
+const toVec = ([x, z]) => new THREE.Vector3(x, 0, z);
+const seatXZ = e => [e.seat.x, e.seat.z];
+function walk(e, route, onEnd) {
+  sit(e.person, false);
+  if (calm.matches) { e.person.position.copy(toVec(route.at(-1))); e.walk = null; onEnd(); return; }
+  e.walk = { points: [e.person.position.clone().setY(0), ...route.map(toVec)], i: 0, onEnd };
+  wake();
+}
+function takeSeat(e) {
+  e.person.position.copy(e.seat); e.person.rotation.y = 0; e.at = 'desk'; sit(e.person, true);
+  DESKS[e.desk].ring.material.opacity = 0.85;
+}
+function takeCafe(e) {
+  const spot = CAFE_SPOTS[e.spot];
+  e.person.position.set(spot.at[0], 0, spot.at[1]); e.person.rotation.y = spot.turn; e.at = 'cafe'; sit(e.person, !!spot.seated);
+  if (e.agent) paintLabel(e);
+}
+/** Nombre, rol y qué hace. En el café están muy juntos: basta el nombre. */
+function paintLabel(e) {
+  const a = e.agent, act = ACTIVITIES[activityOf(a.lastTool)];
+  const does = a.status === 'trabajando' ? `${act.icon} ${act.verb}`.trim() : `${a.status === 'terminado' ? '✓ ' : ''}${st(a.status).t}`;
+  setHtml(e.label, e.at === 'cafe' ? `${esc(a.name)} <em>✓</em>`
+    : `${esc(a.name)}${roleOf(a.name) ? ` <b>· ${esc(roleOf(a.name))}</b>` : ''} <em>· ${esc(does)}</em>`);
+}
+/** Reserva un sitio en el café; null si está lleno. */
+function cafeSpot() {
+  const used = new Set([...ents.values()].map(e => e.spot));
+  const i = CAFE_SPOTS.findIndex((_, k) => !used.has(k));
+  return i < 0 ? null : i;
+}
+function carry(e, on) {
+  if (on && !e.folder) e.folder = addBox(e.person, 0.42, 0.06, 0.32, folderMat, 0, 0.92, 0.42);
+  else if (!on && e.folder) { e.person.remove(e.folder); e.folder.geometry.dispose(); e.folder = null; }
+}
+/** Ha terminado bien: lleva el resultado a Iris y se va al café o, si no cabe, vuelve a su mesa. */
+function deliver(e) {
+  if (e.walk) { e.next = deliver; return; } // aún iba hacia su mesa
+  e.at = 'fuera'; carry(e, true);
+  walk(e, deskRoute(seatXZ(e)).reverse().slice(1), () => {
+    e.person.rotation.y = Math.PI / 4; // hacia Iris
+    e.pauseUntil = performance.now() + (calm.matches ? 0 : HANDOFF_MS);
+    e.next = goRest;
+  });
+}
+function goRest(e) {
+  carry(e, false);
+  e.spot = cafeSpot();
+  if (e.spot === null) walk(e, deskRoute(seatXZ(e)).slice(1), () => takeSeat(e));
+  else walk(e, cafeRoute(CAFE_SPOTS[e.spot].at).slice(1), () => takeCafe(e));
+}
+
+/** Al volver de la ciudad cada uno está ya en su sitio: no se repiten los paseos que no se han visto. */
+function finishWalks() {
+  for (const e of ents.values()) {
+    if (!e.walk && !e.next) continue;
+    e.walk = e.next = null;
+    carry(e, false);
+    if (e.agent.status === 'terminado') e.spot ??= cafeSpot();
+    if (e.spot !== null) takeCafe(e); else { takeSeat(e); paintLabel(e); }
+  }
+}
+
 function syncEntities(room) {
   const agents = room ? room.agents : {};
   for (const [id, e] of ents) {
-    if (!agents[id]) { dropEntity(e); DESKS[e.desk].ring.material.opacity = 0; ents.delete(id); }
+    if (!agents[id]) { dropEntity(e); ents.delete(id); }
   }
-  // los que trabajan, al final: en un puesto compartido mandan en el color del anillo y la pantalla
-  const ordered = Object.values(agents).sort((x, y) => (x.status === 'trabajando') - (y.status === 'trabajando'));
+  for (const d of DESKS) { d.ring.material.opacity = 0; d.beacon.visible = false; d.screen.show('apagada'); }
+  // en un puesto compartido manda el último en el anillo y la pantalla: antes un fallo que un final, y antes quien trabaja
+  const rank = a => ['fallido', 'trabajando'].indexOf(a.status);
+  const ordered = Object.values(agents).sort((x, y) => rank(x) - rank(y));
   for (const a of ordered) {
     let e = ents.get(a.id);
     const di = deskIndex(a.desk), desk = DESKS[di];
     if (!e) {
       const person = makePerson(a.name), { slot, seat } = seatFor(di);
       const fresh = a.status === 'trabajando' && Date.now() - a.startedAt < 15000;
-      if (fresh) { person.position.set(IRIS_POS.x + 1.2, 0, 0.9); }
-      else { person.position.copy(seat); sit(person, true); }
-      person.rotation.y = 0;
-      e = { person, label: makeLabel(false), desk: di, slot, seat, link: null, walk: fresh ? { from: person.position.clone(), t: 0 } : null };
+      e = { person, label: makeLabel(false), desk: di, slot, seat, link: null, walk: null, next: null, pauseUntil: 0, spot: null, folder: null, at: 'desk' };
       ents.set(a.id, e);
+      if (fresh) { person.position.set(IRIS_POS.x + 0.2, 0, 1.1); walk(e, deskRoute(seatXZ(e)).slice(1), () => takeSeat(e)); }
+      else if (a.status === 'terminado' && (e.spot = cafeSpot()) !== null) takeCafe(e);
+      else takeSeat(e);
       placeLabel(e.label, person); // sin esperar al siguiente fotograma, que la dejaría un instante en la esquina
     }
+    const finished = a.status === 'terminado' && e.agent && e.agent.status === 'trabajando';
     e.agent = a;
-    const s = st(a.status), col = colorFor(a.name);
-    desk.ring.material.color.set(s.c); desk.ring.material.opacity = 0.85;
-    desk.screen.material.emissive.set(a.status === 'trabajando' ? '#16a34a' : a.status === 'fallido' ? '#7f1d1d' : '#1e3a5f');
+    if (finished) deliver(e);
+    const s = st(a.status), col = colorFor(a.name), working = a.status === 'trabajando', kind = activityOf(a.lastTool);
+    if (e.at === 'desk') { desk.ring.material.color.set(s.c); desk.ring.material.opacity = 0.85; }
+    desk.screen.show(working ? kind : a.status === 'fallido' ? 'fallido' : 'terminado');
+    if (a.status === 'fallido' && a.turn === room.turn) desk.beacon.visible = true; // como la luz roja de la ciudad
     if (a.status === 'trabajando' && !e.link) e.link = makeLink(desk, col);
     if (a.status !== 'trabajando' && e.link) { dropLink(e.link); e.link = null; }
-    e.label.innerHTML = `${esc(a.name)}${roleOf(a.name) ? ` <b>· ${esc(roleOf(a.name))}</b>` : ''} <em>· ${a.status === 'terminado' ? '✓ ' : ''}${esc(s.t)}</em>`;
+    paintLabel(e);
   }
   const irisSt = room ? room.iris.status : 'fuera';
   irisRing.material.color.set(st(irisSt).c);
@@ -380,9 +483,136 @@ function syncEntities(room) {
   iris.visible = !!room; irisRing.visible = !!room; irisLabel.style.display = room ? '' : 'none';
 }
 
+const BOARD_ITEMS = 5;
+/** Contenido de la pizarra: la tarea y los encargos del turno, primero los que siguen en marcha. */
+function boardData(room) {
+  if (!room) return { title: 'PIZARRA', task: 'Sin tareas todavía', done: 0, total: 0, items: [] };
+  const { agents, done, total } = turnProgress(room);
+  const ordered = [...agents].sort((a, b) => (b.status === 'trabajando') - (a.status === 'trabajando') || b.startedAt - a.startedAt);
+  const items = ordered.slice(0, BOARD_ITEMS).map(a => ({ text: `${a.name}: ${a.description}`, color: st(a.status).c, done: a.status !== 'trabajando' }));
+  if (ordered.length > BOARD_ITEMS) items[BOARD_ITEMS - 1] = { text: `y ${ordered.length - BOARD_ITEMS + 1} encargos más`, color: '#cbd5e1', done: true };
+  return { title: room.board ? 'TAREAS DE GENERAL' : 'TAREA ACTUAL', task: room.iris.task || (total ? 'En marcha' : 'Sin tareas todavía'), done, total, items };
+}
+
+// ---------------------------------------------------------------- la ciudad
+const city = createCity(T, BRAND, { colorFor: name => (name === 'Iris' ? irisShirt() : colorFor(name)), onReady: decorReady });
+const cityFloors = new Map(); // clave de planta -> rótulo
+let floorsBusy = false, hovered = null, driven = 0;
+const moreLabel = document.createElement('div'); moreLabel.className = 'floor more';
+const selectedFloor = () => { const p = currentProject(); return inGeneral() ? GENERAL : p && p.key; };
+
+function floorLabel(key) {
+  if (cityFloors.has(key)) return cityFloors.get(key);
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.onclick = () => enterFloor(key);
+  b.onpointerenter = b.onfocus = () => hoverFloor(key);
+  b.onpointerleave = b.onblur = () => hoverFloor(null);
+  cityFloors.set(key, b);
+  return b;
+}
+function hoverFloor(key) {
+  if (key === hovered) return;
+  hovered = key;
+  canvas.style.cursor = key ? 'pointer' : '';
+  for (const [k, el] of cityFloors) el.classList.toggle('hover', k === key);
+  city.mark(selectedFloor(), key); wake(300);
+}
+function refreshCity() {
+  const { floors, hidden } = floorsOf(projects, rooms), keys = new Set(floors.map(f => f.key));
+  floorsBusy = floors.some(f => f.people.length);
+  const rebuilt = city.update(floors);
+  for (const [key, el] of cityFloors) if (!keys.has(key)) { el.remove(); cityFloors.delete(key); }
+  const selectedKey = selectedFloor(), focused = document.activeElement;
+  for (const f of [...floors].reverse()) { // de arriba abajo también al recorrerlas con el tabulador
+    const el = floorLabel(f.key), n = f.people.length;
+    el.className = `floor ${n ? 'busy' : ''} ${f.failed ? 'failed' : ''} ${f.key === selectedKey ? 'on' : ''} ${f.key === hovered ? 'hover' : ''}`;
+    const state = [n ? `${n} trabajando` : '', f.failed ? 'con error' : ''].filter(Boolean).join(', ');
+    setHtml(el, `<span class="sd"></span><span class="name">${esc(f.name)}</span>${state ? `<em>· ${state}</em>` : ''}`);
+    if (rebuilt || !el.isConnected) cityLabelsEl.append(el);
+  }
+  if (rebuilt && cityLabelsEl.contains(focused)) focused.focus(); // al recolocarlo pierde el foco
+  moreLabel.textContent = `+${hidden} ${hidden === 1 ? 'proyecto' : 'proyectos'} en las pestañas`;
+  if (hidden) cityLabelsEl.append(moreLabel); else moreLabel.remove();
+  city.mark(selectedKey, hovered);
+  if (rebuilt) frameCity();
+}
+/** Encuadra el edificio entero, salvo que el usuario haya elegido otro zoom. */
+function frameCity() {
+  if (tween) return;
+  cams.city.targetY = city.height / 2;
+  if (!cams.city.zoomed) cams.city.viewSize = Math.max(30, city.height + 13);
+  if (inCity()) { placeCamera(); resize(); }
+}
+// los rótulos van a la derecha del edificio, gire como gire
+function placeCityLabels() {
+  const anchors = city.anchors();
+  for (const { key, x, y, z } of anchors) {
+    const el = cityFloors.get(key); if (!el) continue;
+    let px = -Infinity, py = 0;
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      tmpV.set(sx * x, y, sz * z).project(camera);
+      if (tmpV.x > px) { px = tmpV.x; py = tmpV.y; }
+    }
+    const at = { x: Math.round((px + 1) / 2 * innerWidth) + 14, y: Math.round((1 - py) / 2 * innerHeight) };
+    moveCityLabel(el, at);
+    if (key === anchors[0].key) moveCityLabel(moreLabel, { x: at.x, y: at.y + 34 });
+  }
+}
+function moveCityLabel(el, { x, y }) {
+  if (el._x === x && el._y === y) return;
+  el._x = x; el._y = y;
+  el.style.transform = `translate3d(${x}px, ${y}px, 0) translateY(-50%)`;
+}
+
+let tween = null; // acercamiento a una planta antes de entrar
+const ENTER_MS = 450;
+function setView(next) {
+  if (tween) Object.assign(cams.city, tween.from); // al volver, la ciudad entera
+  tween = null;
+  if (next === 'office') {
+    finishWalks();
+    if (cityLabelsEl.contains(document.activeElement)) $('#city').focus(); // los rótulos se van a ocultar
+  }
+  view = next;
+  document.body.classList.toggle('city', inCity());
+  $('#city').setAttribute('aria-pressed', String(inCity()));
+  hoverFloor(null);
+  if (inCity()) frameCity();
+  placeCamera(); resize(); markShadows(); wake();
+}
+function enterFloor(key) {
+  if (tween) return;
+  const floor = city.anchors().find(f => f.key === key);
+  if (calm.matches || !floor) { select(key); return; }
+  const { viewSize, targetY } = cams.city;
+  tween = { key, start: performance.now(), from: { viewSize, targetY }, to: { viewSize: 9, targetY: floor.y } };
+  wake(ENTER_MS + 200);
+}
+function stepTween(now) {
+  const { key, start, from, to } = tween, k = Math.min(1, Math.max(0, now - start) / ENTER_MS), ease = k * k * (3 - 2 * k);
+  for (const p of ['viewSize', 'targetY']) cams.city[p] = from[p] + (to[p] - from[p]) * ease;
+  placeCamera(); resize();
+  if (k === 1) select(key);
+}
+$('#city').addEventListener('click', () => setView(inCity() ? 'office' : 'city'));
+
+// ---------------------------------------------------------------- luz según la hora
+const DAYLIGHT_MS = 5 * 60 * 1000;
+const DUSK = new THREE.Color('#ff9d5c'), MOON = new THREE.Color('#9db8ff');
+function applyDaylight() {
+  const d = new Date(), { night, dusk, sun: sunK, hemi: hemiK } = lightAt(d.getHours() + d.getMinutes() / 60);
+  for (const [s, h] of [[sun, hemi], [city.sun, city.hemi]]) {
+    s.color.set(T.sunLight[0]).lerp(DUSK, dusk * 0.55).lerp(MOON, night * 0.5); s.intensity = T.sunLight[1] * sunK;
+    h.intensity = T.hemiLight[2] * hemiK;
+  }
+  lamps.setNight(night); city.setNight(night); wake(300);
+}
+
 // ---------------------------------------------------------------- paneles
+const irisShirt = () => (PEOPLE.Iris && PEOPLE.Iris.shirt) || '#16a34a';
 function avatar(name, boss, status) {
-  const bg = boss ? ((PEOPLE.Iris && PEOPLE.Iris.shirt) || '#16a34a') : colorFor(name), ink = inkFor(bg);
+  const bg = boss ? irisShirt() : colorFor(name), ink = inkFor(bg);
   const dot = status ? `<span class="sd" style="background:${st(status).c}"></span>` : '';
   return `<div class="avatar" style="background:${esc(bg)};color:${ink}${ink === '#fff' ? '' : ';text-shadow:none'}">${esc(name[0] || '?')}${dot}</div>`;
 }
@@ -454,11 +684,9 @@ function renderPanels() {
     agents.map(a => { const s = st(a.status); return `<div class="agent ${a.status !== 'trabajando' ? 'done' : ''}">${avatar(a.name)}<div><div class="n">${esc(a.name)}</div><div class="s"><span class="sd" style="background:${s.c}"></span>${esc(s.t)}${a.status === 'trabajando' && a.lastTool ? ` · ${esc(a.lastTool)}` : ''}</div><div class="t" title="${esc(a.type)}">${roleOf(a.name) ? `${esc(roleOf(a.name))} · ` : ''}${esc(a.type)}</div></div></div>`; }).join(''));
 
   if (inGeneral()) return; // a la derecha está el tablón (board.js)
-  const turnAgents = agents.filter(a => a.turn === cur.turn);
-  const doneN = turnAgents.filter(a => a.status !== 'trabajando').length;
-  const pct = turnAgents.length ? Math.round(doneN / turnAgents.length * 100) : (cur.iris.status === 'esperando' ? 100 : 0);
+  const { done, total, pct } = turnProgress(cur);
   let html = cur.iris.task ? `<div class="prompt"><small>TAREA ACTUAL</small>${esc(cur.iris.task)}</div>` : '';
-  if (turnAgents.length) html += `<div class="turnbar">Progreso del reparto: ${doneN}/${turnAgents.length}<div class="bar"><b style="width:${pct}%"></b></div></div>`;
+  if (total) html += `<div class="turnbar">Progreso del reparto: ${done}/${total}<div class="bar"><b style="width:${pct}%"></b></div></div>`;
   html += agents.map(a => {
     const running = a.status === 'trabajando';
     const time = running ? `<span data-since="${Number(a.startedAt)}"></span>` : (a.endedAt ? `${Math.round((a.endedAt - a.startedAt) / 1000)}s` : '');
@@ -474,7 +702,7 @@ function renderPanels() {
 // ---------------------------------------------------------------- captura (📷)
 // Compone en un PNG el fondo, la escena 3D y las etiquetas de nombre, y lo descarga.
 function capture() {
-  renderer.render(scene, camera);
+  renderer.render(inCity() ? city.scene : scene, camera);
   const dpr = canvas.width / innerWidth;
   const out = document.createElement('canvas');
   out.width = canvas.width; out.height = canvas.height;
@@ -485,9 +713,9 @@ function capture() {
   ctx.drawImage(canvas, 0, 0);
   ctx.font = `700 ${12 * dpr}px ${T.font || '"Segoe UI", system-ui, sans-serif'}`;
   ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-  for (const el of labelsEl.children) {
+  for (const el of (inCity() ? cityLabelsEl : labelsEl).children) {
     if (el.style.display === 'none' || !el.textContent) continue;
-    const x = (el._x || 0) * dpr, y = (el._y || 0) * dpr;
+    const r = el.getBoundingClientRect(), x = (r.left + r.width / 2) * dpr, y = r.bottom * dpr;
     const w = ctx.measureText(el.textContent).width + 18 * dpr;
     ctx.fillStyle = el.classList.contains('boss') ? ((T.panel || {}).labelBoss || 'rgba(22,101,52,.92)') : ((T.panel || {}).label || 'rgba(12,24,17,.82)');
     ctx.beginPath(); ctx.roundRect(x - w / 2, y - 22 * dpr, w, 20 * dpr, 10 * dpr); ctx.fill();
@@ -497,7 +725,7 @@ function capture() {
   const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-');
   const a = document.createElement('a');
   a.href = out.toDataURL('image/png');
-  a.download = `agentopolis-${cur ? cur.project : 'oficina'}-${stamp}.png`;
+  a.download = `agentopolis-${inCity() ? 'ciudad' : cur ? cur.project : 'oficina'}-${stamp}.png`;
   a.click();
 }
 $('#snap').addEventListener('click', capture);
@@ -540,16 +768,19 @@ function refresh() {
   const cur = currentRoom();
   if ((cur && cur.id) !== lastRoomId) { // cambio de sala: limpiar
     for (const [, e] of ents) dropEntity(e);
-    ents.clear(); DESKS.forEach(d => { d.ring.material.opacity = 0; d.screen.material.emissive.set('#0b1220'); });
+    ents.clear(); // los puestos los limpia syncEntities
     lastRoomId = cur && cur.id;
   }
   syncEntities(cur);
+  board.update(boardData(cur));
   showGeneral(inGeneral());
   renderPanels();
   showProject(currentProject(), key => (projects.find(p => p.key === key) || { name: key }).name);
+  refreshCity();
   markShadows(); wake();
 }
 setInterval(renderPanels, 1000);
+setInterval(applyDaylight, DAYLIGHT_MS);
 
 // ---------------------------------------------------------------- conexión con la aplicación
 function setLive(ok, text) { $('#live').classList.toggle('off', !ok); $('#live span').textContent = text; }
@@ -559,6 +790,8 @@ on('snapshot', m => {
   projects = m.projects;
   setBoardProjects(projects);
   setLive(true, 'EN DIRECTO');
+  if (!viewChosen && !projects.length) setView('city'); // aún no hay ninguna planta donde entrar
+  viewChosen = true;
   refresh();
 });
 on('projects', m => { projects = m.projects; setBoardProjects(projects); refresh(); });
@@ -579,7 +812,8 @@ function wake(ms = 1500) { wakeUntil = Math.max(wakeUntil, performance.now() + m
 function targetFps() {
   if (document.hidden) return 0;
   if (drag || performance.now() < wakeUntil) return 30;
-  for (const [, e] of ents) if (e.walk) return 30;
+  if (inCity()) return floorsBusy && !calm.matches ? 20 : 2;
+  for (const [, e] of ents) if (e.walk || e.next) return 30;
   const cur = currentRoom();
   const st0 = cur ? cur.iris.status : 'fuera';
   if (st0 === 'repartiendo' || st0 === 'pensando') return 20;
@@ -598,6 +832,8 @@ function tick(now) {
   const delta = clock.getDelta(), t = clock.elapsedTime;
   const dt = Math.min(delta, 0.05); // al caminar no se dan saltos
   const spin = Math.min(delta, 0.6); // en reposo hay un fotograma cada 0,5 s
+  if (inCity()) { tickCity(now, dt); return; }
+  pulseBeacons(t);
   const cur = currentRoom(), irisSt = cur ? cur.iris.status : 'fuera';
   const busy = irisSt === 'repartiendo' || irisSt === 'pensando';
   holoCone.rotation.y += spin * (busy ? 2.2 : 0.4);
@@ -615,32 +851,55 @@ function tick(now) {
 
   for (const [, e] of ents) {
     const p = e.person, u = p.userData, desk = DESKS[e.desk], a = e.agent || {};
-    if (e.walk) { // caminar desde la mesa de Iris hasta su puesto
-      e.walk.t += dt / 1.8;
-      const k = Math.min(1, e.walk.t), ease = k * k * (3 - 2 * k);
-      p.position.lerpVectors(e.walk.from, e.seat, ease);
-      p.position.y = Math.abs(Math.sin(k * Math.PI * 6)) * 0.08;
-      const dir = e.seat.clone().sub(e.walk.from);
-      p.rotation.y = Math.atan2(dir.x, dir.z);
-      u.legs.rotation.x = Math.sin(k * Math.PI * 12) * 0.5;
-      if (k >= 1) { e.walk = null; p.position.copy(e.seat); p.rotation.y = 0; sit(p, true); }
+    if (e.walk) {
+      stepWalk(e, dt, t);
       shadowsDirty = true;
+    } else if (e.next) { // de pie junto a Iris, o recién llegado a su mesa con el trabajo ya hecho
+      if (now >= e.pauseUntil) { const go = e.next; e.next = null; go(e); }
     } else if (a.status === 'trabajando') { // teclear
       u.armL.rotation.x = -1.1 + Math.sin(t * 14 + e.desk) * 0.15;
       u.armR.rotation.x = -1.1 + Math.cos(t * 14 + e.desk) * 0.15;
       u.head.rotation.x = Math.sin(t * 2 + e.desk) * 0.05;
       p.position.y = 0;
     } else { // terminado: relajado
-      u.armL.rotation.x = u.armR.rotation.x = -0.3;
+      u.armL.rotation.x = -0.3;
+      u.armR.rotation.x = e.at === 'cafe' ? -1.1 + Math.sin(t * 0.8 + e.desk) * 0.25 : -0.3; // toma café
       u.head.rotation.x = -0.15;
     }
     if (e.link) for (const pk of e.link.packets) pk.position.copy(e.link.curve.getPoint((t * 0.45 + pk.userData.o) % 1));
     if (a.status === 'trabajando') desk.ring.material.opacity = 0.6 + Math.sin(t * 4 + e.desk) * 0.3;
     placeLabel(e.label, p, 2.3);
   }
+  draw(now, scene);
+}
+function stepWalk(e, dt, t) {
+  const p = e.person, u = p.userData, w = e.walk;
+  let left = WALK_SPEED * dt;
+  while (left > 0 && w.i < w.points.length - 1) {
+    const to = w.points[w.i + 1], dir = to.clone().sub(p.position).setY(0), dist = dir.length();
+    if (dist > 0.001) p.rotation.y = Math.atan2(dir.x, dir.z);
+    if (dist > left) { p.position.addScaledVector(dir.normalize(), left); left = 0; } else { p.position.copy(to); left -= dist; w.i += 1; }
+  }
+  p.position.y = Math.abs(Math.sin(t * 11)) * 0.08;
+  u.legs.rotation.x = Math.sin(t * 11) * 0.5;
+  u.armL.rotation.x = u.armR.rotation.x = e.folder ? -1.2 : Math.sin(t * 11) * 0.4;
+  if (w.i < w.points.length - 1) return;
+  p.position.y = 0; u.legs.rotation.x = 0;
+  e.walk = null; w.onEnd();
+}
+function tickCity(now, dt) {
+  if (tween) stepTween(now);
+  if (!inCity()) return; // acaba de entrar en una planta
+  if (floorsBusy && !calm.matches) { driven += dt; city.drive(driven); }
+  placeCityLabels();
+  draw(now, city.scene);
+}
+function draw(now, what) {
   // sombras: solo cuando algo se ha movido, y como mucho 4 veces por segundo
   if (shadowsDirty && now - lastShadow > 250) { renderer.shadowMap.needsUpdate = true; shadowsDirty = false; lastShadow = now; }
-  renderer.render(scene, camera);
+  renderer.render(what, camera);
 }
+applyDaylight();
+if (inCity()) setView('city'); // recarga por config desde la ciudad
 wake(); requestAnimationFrame(loop);
 setTimeout(() => { $('#hint').hidden = true; }, 8000);

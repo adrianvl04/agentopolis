@@ -26,7 +26,7 @@ function loadImage(src) {
 
 const FONT_WAIT_MS = 2500;
 /** Espera a que las fuentes indicadas estén cargadas (con tope), para no pintar con la de reserva. */
-function fontsReady(specs) {
+export function fontsReady(specs) {
   if (!document.fonts) return Promise.resolve();
   const load = Promise.all(specs.map(s => document.fonts.load(s).catch(() => {})));
   return Promise.race([load, new Promise(r => setTimeout(r, FONT_WAIT_MS))]);
@@ -38,7 +38,7 @@ function fitSize(size, maxW, measure, min = 10) {
   return w <= maxW ? size : Math.max(min, Math.floor(size * maxW / w));
 }
 
-function canvasTexture(w, h, draw) {
+export function canvasTexture(w, h, draw) {
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
   draw(c.getContext('2d'), w, h);

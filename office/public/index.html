@@ -49,7 +49,7 @@
     box-shadow: 0 10px 40px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.08); }
 
   header { position: fixed; top: 14px; left: 14px; right: 14px; height: 58px; display: flex; align-items: center; gap: 14px; padding: 0 16px; z-index: 5; }
-  .logo { width: 34px; height: 34px; border-radius: 50%; background: rgba(0,0,0,.35); display: grid; place-items: center; border: 1px solid var(--line); overflow: hidden; }
+  .logo { flex: none; width: 34px; height: 34px; border-radius: 50%; background: rgba(0,0,0,.35); display: grid; place-items: center; border: 1px solid var(--line); overflow: hidden; }
   .logo img { width: 100%; height: 100%; display: block; }
   h1 { font: 700 21px/1 var(--display-font); margin: 0; letter-spacing: .3px; white-space: nowrap; }
   h1 small { font: 500 12px var(--font); color: var(--muted); margin-left: 8px; letter-spacing: .4px; text-transform: uppercase; }
@@ -101,9 +101,9 @@
   dialog { color: var(--text); max-width: 420px; padding: 22px; }
   dialog::backdrop { background: rgba(0,0,0,.55); }
   dialog .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
-  #snap, #customize, #focus { border: 1px solid var(--line); background: rgba(255,255,255,.06); color: var(--text); border-radius: 999px; width: 38px; height: 34px; font-size: 16px; cursor: pointer; flex: none; }
-  #snap:hover, #customize:hover, #focus:hover { background: var(--accent-soft); }
-  #focus[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
+  #snap, #customize, #focus, #city { border: 1px solid var(--line); background: rgba(255,255,255,.06); color: var(--text); border-radius: 999px; width: 38px; height: 34px; font-size: 16px; cursor: pointer; flex: none; }
+  #snap:hover, #customize:hover, #focus:hover, #city:hover { background: var(--accent-soft); }
+  #focus[aria-pressed="true"], #city[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
   #live { display: flex; align-items: center; gap: 8px; background: rgba(0,0,0,.35); border-radius: 999px; padding: 7px 14px; font-weight: 700; font-size: 13px; letter-spacing: .6px; white-space: nowrap; }
   #live i { width: 9px; height: 9px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 10px #ef4444; animation: blink 1.4s infinite; }
   #live.off i { background: #777; box-shadow: none; animation: none; }
@@ -169,10 +169,27 @@
   .lbl em { font-style: normal; font-weight: 500; color: var(--muted); }
   .lbl.boss em { color: rgba(255,255,255,.8); }
 
+  /* la ciudad: paneles y terminal se ocultan sin cambiar de tamaño (con display:none se redimensionaría el CLI) */
+  #cityLabels { position: fixed; inset: 0; overflow: hidden; pointer-events: none; visibility: hidden; }
+  body.city #cityLabels { visibility: visible; }
+  body.city :is(#labels, #left, #right, #term, #talk) { visibility: hidden; }
+  .floor { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 7px; max-width: 280px; padding: 4px 11px; border-radius: 999px; pointer-events: auto; cursor: pointer;
+    background: var(--label); border: 1px solid rgba(255,255,255,.18); color: #fff; font: 700 12.5px var(--font); white-space: nowrap; }
+  .floor:hover, .floor:focus-visible, .floor.hover { border-color: var(--accent); background: var(--label-boss); }
+  .floor.on { border-color: var(--accent); }
+  .floor .sd { background: #64748b; }
+  .floor.busy .sd { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .floor.failed .sd { background: var(--red); box-shadow: 0 0 8px var(--red); }
+  .floor .name { overflow: hidden; text-overflow: ellipsis; }
+  .floor em { font-style: normal; font-weight: 500; color: rgba(255,255,255,.8); }
+  .floor.more { cursor: default; font-weight: 500; }
+
   #hint { position: fixed; top: 84px; left: 50%; transform: translateX(-50%); font-size: 12px; color: var(--muted); opacity: .7; z-index: 3; }
   #welcome { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; z-index: 3; padding: 26px 30px; max-width: 420px; display: none; }
+  body.city #welcome { top: auto; bottom: 24px; transform: translateX(-50%); }
   #welcome b { font-size: 17px; display: block; margin-bottom: 6px; }
   #welcome p { color: var(--muted); margin: 0; }
+  @media (max-width: 1000px) { h1 small { display: none; } }
   @media (max-width: 1250px) { :root { --left-w: 210px; --right-w: 230px; } }
   @media (prefers-reduced-motion: reduce) { aside, #term, #talk { transition: none; } }
 </style>
@@ -180,6 +197,7 @@
 <body>
 <canvas id="scene"></canvas>
 <div id="labels"></div>
+<div id="cityLabels"></div>
 
 <header class="glass">
   <div class="logo"><img id="brandLogo" hidden alt=""><svg id="defaultLogo" width="22" height="22" viewBox="0 0 32 32"><rect x="5" y="7" width="22" height="16" rx="3" fill="#e9a27a"/><rect x="8" y="23" width="3" height="5" fill="#c97f5a"/><rect x="14" y="23" width="3" height="5" fill="#c97f5a"/><rect x="20" y="23" width="3" height="5" fill="#c97f5a"/><circle cx="12" cy="14" r="1.6" fill="#222"/><circle cx="20" cy="14" r="1.6" fill="#222"/></svg></div>
@@ -187,6 +205,7 @@
   <button id="openBoard" class="chip" title="Habla con Iris y mira a los agentes hacer tus tareas" aria-pressed="false"><span class="dot"></span>General<span id="boardBadge" hidden></span></button>
   <div id="rooms"></div>
   <button id="addProject" class="chip add" title="Añadir la carpeta de un proyecto">+ Proyecto</button>
+  <button id="city" title="Ver la ciudad: una planta por proyecto" aria-label="Ver la ciudad" aria-pressed="false">🏙️</button>
   <button id="customize" title="Cambiar el nombre, el logo y el estilo de tu oficina" aria-label="Personalizar la oficina">🎨</button>
   <button id="focus" title="Modo foco: plegar los paneles laterales para ver la oficina" aria-label="Modo foco" aria-pressed="false">⛶</button>
   <button id="snap" title="Guardar captura de la oficina (PNG)">📷</button>
