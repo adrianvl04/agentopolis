@@ -153,7 +153,8 @@ function createTerminals({ spawn, binaryFor, env, emit, getRoom, roomsOf = () =>
     const t = terms.get(key);
     if (!t || typeof data !== 'string') return;
     const answer = ANSWER_KEY.test(data) && isWaiting(t);
-    if (!answer) t.draft = nextDraft(t.draft, data, t.lastKey);
+    const moving = isWaiting(t) && /^(\x1b[[O][AB]|\t)$/.test(data); // se mueve por las opciones de la pregunta: no escribe nada
+    if (!answer && !moving) t.draft = nextDraft(t.draft, data, t.lastKey);
     const newLine = data === '\r' && t.lastKey === '\\';
     t.lastKey = data.slice(-1);
     t.lastActive = Date.now();
@@ -224,8 +225,10 @@ function createTerminals({ spawn, binaryFor, env, emit, getRoom, roomsOf = () =>
         paste(t, text);
         emit({ type: 'term:task:pasted', key });
       } else if (reason === 'en-cola') {
-        t.task = [t.task, text].filter(Boolean).join('\n\n').slice(0, TASK_CHARS);
-        hold(key, t.task, reason);
+        const all = [t.task, text].filter(Boolean).join('\n\n');
+        if (all.length > TASK_CHARS) { hold(key, text, 'llena'); return; } // mejor esperar que cortarla
+        t.task = all;
+        hold(key, all, reason);
       } else if (reason) hold(key, text, reason);
       else submit(t, text);
       return;

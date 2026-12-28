@@ -118,8 +118,9 @@ const HELD = { // motivo -> [explicación, botón, insistir]
   permiso: ['No se ha enviado: el agente espera tu permiso o tu respuesta. Contesta en la terminal y vuelve a intentarlo.', 'Volver a intentarlo', false],
   borrador: ['No se ha enviado: hay texto a medio escribir en la terminal. Envíalo o bórralo antes, o pégala detrás.', 'Pegar', true],
   'sin-aviso': ['No sé si la conversación está lista. Cuando veas el cuadro para escribir en la terminal, pulsa Pegar.', 'Pegar', true],
-  'en-cola': ['En cola: se enviará sola cuando Iris termine lo que está haciendo.', 'Pegar ya', true],
+  'en-cola': ['En cola: se enviará sola cuando Iris termine lo que está haciendo. Si la has parado tú, pulsa Pegar ya.', 'Pegar ya', true],
   'sin-cuadro': ['La terminal no está ahora en su cuadro para escribir. Mira qué está preguntando.', 'Volver a intentarlo', false],
+  llena: ['No cabe en la cola: ya hay otra tarea esperando a que Iris termine.', 'Volver a intentarlo', false],
   abriendo: ['Hay otra tarea esperando a que se abra esta conversación.', 'Volver a intentarlo', false],
   cerrada: ['La conversación se ha cerrado antes de enviarla.', 'Volver a intentarlo', false],
   'sin-abrir': ['No se ha podido abrir la conversación.', 'Volver a intentarlo', false],
@@ -149,7 +150,7 @@ on('term:task:held', m => {
   if (m.reason === 'en-cola') queued.set(m.key, m.text);
   else {
     const before = held.get(m.key);
-    queued.delete(m.key);
+    if (m.reason !== 'llena') queued.delete(m.key);
     held.set(m.key, { text: [before && before.text, m.text].filter(Boolean).join('\n\n'), reason: m.reason });
   }
   if (opening === m.key && m.reason === 'sin-abrir') opening = null;

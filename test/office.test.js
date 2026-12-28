@@ -554,6 +554,21 @@ test('en cola se juntan las tareas, se pueden descartar y no salen mientras qued
   assert.deepEqual(f.spawned[0].typed, []);
 });
 
+test('contestar con las flechas no deja un borrador fantasma, y la cola no corta una tarea', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1e12 });
+  const f = fakeTerminals();
+  f.open('a');
+  f.link(0, SID, 'trabajando');
+  f.rooms[SID].waiting = [{ who: 'iris', tool: 'Bash', kind: 'permiso' }];
+  f.t.write('a', '\x1b[B'); f.t.write('a', '\r');
+  f.rooms[SID].waiting = [];
+  f.event(0, 'PreToolUse', { tool_name: 'Read' });
+  f.task('a', 'x'.repeat(7990)); f.task('a', 'segunda tarea');
+  assert.deepEqual(heldBy(f).map(h => h[1]), ['en-cola', 'llena']);
+  assert.equal(heldBy(f)[1][0], 'segunda tarea');
+  assert.equal(f.t.heldTasks()[0].text.length, 7990);
+});
+
 test('otro CLI abierto por el agente no se queda con la terminal ni tapa un permiso', t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1e12 });
   const f = fakeTerminals(), id = () => f.spawned[0].opts.env.AGENTOPOLIS_TERM;
