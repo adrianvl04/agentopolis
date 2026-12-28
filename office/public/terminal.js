@@ -2,6 +2,7 @@
 import { Terminal } from './vendor/xterm.js';
 import { FitAddon } from './vendor/xterm-addon-fit.js';
 import { on, send, openLink, quitApp } from './bridge.js';
+import { button, h } from './dom.js';
 import { PROVIDERS, DEFAULT_PROVIDER, providerOf } from './providers.js';
 
 const $ = s => document.querySelector(s);
@@ -97,17 +98,54 @@ function render() {
   $('#startResume').textContent = project.term.resumable ? `Seguir donde lo dejé (${providerOf(project.term.provider).short})` : '';
   $('#startNew').disabled = $('#startPick').disabled = $('#startResume').disabled = picker.disabled = opening === project.key;
   for (const b of panel.querySelectorAll('[data-act]')) b.disabled = !view;
+  renderHeld();
   fitCurrent();
 }
 
+const sizeNow = () => ({ cols: Math.max(40, Math.floor((screen.clientWidth - 16) / 7.2)), rows: Math.max(10, Math.floor((screen.clientHeight - 8) / 15)) });
 function open(mode) {
   opening = project.key;
   say('');
-  const cols = Math.max(40, Math.floor((screen.clientWidth - 16) / 7.2));
-  const rows = Math.max(10, Math.floor((screen.clientHeight - 8) / 15));
-  send('term:open', { key: project.key, mode, provider: picker.value, cols, rows });
+  send('term:open', { key: project.key, mode, provider: picker.value, ...sizeNow() });
   render();
 }
+
+// ---------------------------------------------------------------- tareas escritas en la oficina
+const held = new Map(); // clave de proyecto -> { text, reason }: tareas que no se han podido enviar
+const strip = $('#taskHeld');
+const HELD = { // motivo -> [explicación, botón, insistir]
+  permiso: ['No se ha enviado: el agente espera tu permiso o tu respuesta. Contesta en la terminal y vuelve a intentarlo.', 'Volver a intentarlo', false],
+  borrador: ['No se ha enviado: hay texto a medio escribir en la terminal. Envíalo o bórralo antes.', 'Enviar igualmente', true],
+  'sin-aviso': ['No sé si la conversación está lista. Cuando veas el cuadro para escribir en la terminal, pulsa Enviar ahora.', 'Enviar ahora', true],
+  abriendo: ['Hay otra tarea esperando a que se abra esta conversación.', 'Volver a intentarlo', false],
+  cerrada: ['La conversación se ha cerrado antes de enviarla.', 'Volver a intentarlo', false],
+  'sin-abrir': ['No se ha podido abrir la conversación.', 'Volver a intentarlo', false],
+  pegado: ['Ha llegado un permiso justo al enviar tu tarea. Contéstalo y mira si el texto sigue escrito en la terminal.', null, false]
+};
+function renderHeld() {
+  const task = project && held.get(project.key);
+  strip.hidden = !task;
+  if (!task) { strip.replaceChildren(); return; }
+  const [why, label, force] = HELD[task.reason] || HELD['sin-aviso'], key = project.key;
+  const drop = () => { held.delete(key); renderHeld(); };
+  strip.replaceChildren(h('div', {}, h('p', { textContent: why }), task.text ? h('q', { textContent: task.text }) : null),
+    label ? button(label, () => { drop(); sendTask(task.text, force); }, true) : null, button(label ? 'Descartar' : 'Entendido', drop));
+}
+/** Manda una tarea a la conversación del proyecto elegido; si no hay ninguna, se abre. */
+export function sendTask(text, force = false) {
+  if (!project) return;
+  if (!current()) { unfold(); opening = project.key; say(''); } // se tiene que ver: puede preguntar algo al abrirse
+  send('term:task', { key: project.key, text, provider: picker.value, force, ...sizeNow() });
+  render();
+}
+on('term:task:held', m => {
+  const before = held.get(m.key);
+  held.set(m.key, { text: [before && before.text, m.text].filter(Boolean).join('\n\n'), reason: m.reason });
+  if (opening === m.key && m.reason === 'sin-abrir') opening = null;
+  if (project && project.key === m.key) unfold();
+  render();
+});
+on('term:task:sent', m => { if (project && project.key === m.key) say(''); });
 
 function runCommand(text) {
   const key = project.key;
@@ -132,12 +170,14 @@ function askLimit({ key, mode, running }) {
     b.className = 'btn';
     b.textContent = `Cerrar ${nameOf(other)}${busy ? ' (está trabajando)' : ''}`;
     b.onclick = () => {
+      dialog.onclose = null; // la tarea que esperaba sitio sigue adelante
       dialog.close();
       send('term:close', { key: other, force: true });
-      if (project && project.key === key) open(mode);
+      if (project && project.key === key) open(mode); else send('term:task:drop', { key });
     };
     return b;
   }));
+  dialog.onclose = () => send('term:task:drop', { key }); // si había una tarea, vuelve a la franja
   dialog.showModal();
   render();
 }
@@ -194,6 +234,9 @@ function setSize(cls) {
   fitCurrent();
   layoutChanged();
 }
+function unfold() { if (panel.classList.contains('min')) setSize('min'); }
+/** Lleva a la terminal del proyecto, para contestar allí. */
+export function goToTerminal() { unfold(); if (current()) current().term.focus(); }
 $('#termMin').onclick = () => setSize('min');
 $('#termMax').onclick = () => setSize('max');
 if (localStorage.getItem('agentopolis.term') === 'min') panel.classList.add('min');

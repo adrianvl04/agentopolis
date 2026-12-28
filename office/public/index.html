@@ -65,7 +65,7 @@
   .chip .dot.live { background: var(--green); box-shadow: 0 0 8px var(--green); }
   .chip .x { margin-left: 8px; opacity: .45; padding: 0 2px; }
   .chip .x:hover { opacity: 1; color: var(--red); }
-  .chip.add { border-style: dashed; flex: none; margin-right: auto; }
+  .chip.add { border-style: dashed; flex: none; }
   #sessions { display: flex; gap: 6px; flex-wrap: wrap; }
   #sessions:empty { display: none; }
   .btn { border: 1px solid var(--line); background: rgba(255,255,255,.07); color: var(--text); border-radius: 9px; padding: 5px 11px; font: 600 12.5px var(--font); cursor: pointer; white-space: nowrap; }
@@ -141,6 +141,7 @@
   .agent.boss { background: var(--accent-soft); border-color: var(--accent); }
   .agent.done { opacity: .72; }
   .avatar { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 16px; color: #fff; flex: none; border: 2px solid rgba(255,255,255,.75); text-shadow: 0 1px 2px rgba(0,0,0,.4); }
+  .agent > div:last-child { min-width: 0; }
   .agent .n { font-weight: 700; font-size: 15px; }
   .agent .s { font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
   .agent .t { font-size: 11px; color: var(--muted); opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
@@ -173,7 +174,7 @@
   #cityLabels { position: fixed; inset: 0; overflow: hidden; pointer-events: none; visibility: hidden; }
   body.city #cityLabels { visibility: visible; }
   body.city :is(#labels, #left, #right, #term, #talk) { visibility: hidden; }
-  .floor { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 7px; max-width: 280px; padding: 4px 11px; border-radius: 999px; pointer-events: auto; cursor: pointer;
+  .floor { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 7px; max-width: 380px; padding: 4px 11px; border-radius: 999px; pointer-events: auto; cursor: pointer;
     background: var(--label); border: 1px solid rgba(255,255,255,.18); color: #fff; font: 700 12.5px var(--font); white-space: nowrap; }
   .floor:hover, .floor:focus-visible, .floor.hover { border-color: var(--accent); background: var(--label-boss); }
   .floor.on { border-color: var(--accent); }
@@ -184,12 +185,71 @@
   .floor em { font-style: normal; font-weight: 500; color: rgba(255,255,255,.8); }
   .floor.more { cursor: default; font-weight: 500; }
 
+  /* nueva tarea, ficha y cámara */
+  #addTask { flex: none; margin-left: auto; padding: 8px 15px; border-radius: 999px; background: var(--accent); border-color: var(--accent); color: #08130c; font-weight: 750; }
+  #addTask:hover { filter: brightness(1.1); background: var(--accent); }
+  .lbl { pointer-events: auto; cursor: pointer; font-family: inherit; }
+  .lbl:hover, .lbl.hover, .lbl:focus-visible { border-color: var(--accent); z-index: 1; }
+  .lbl.ask { background: #92400e; border-color: #fbbf24; }
+  .lbl.ask em, .lbl.ask b { color: #fef3c7; }
+  .lbl.cta { background: var(--accent); border-color: #fff; color: #08130c; font-size: 13px; padding: 6px 14px; }
+  .agent[data-agent], .task[data-agent] { cursor: pointer; }
+  .agent[data-agent]:hover, .task[data-agent]:hover, .agent.sel, .task.sel { border-color: var(--accent); }
+  .agent.ask, .task.ask { border-color: #fbbf24; opacity: 1; }
+  .task { border: 1px solid transparent; }
+  :is(.agent, .task, .lbl, .floor, .btn, #cam button, #card button):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .chip .dot.wait, .floor.waiting .sd { background: #fbbf24; box-shadow: 0 0 8px #fbbf24; }
+  #card { position: fixed; top: 86px; right: calc(var(--right-w) + 2 * var(--gap)); width: 330px; max-width: calc(100vw - 28px); max-height: calc(100vh - 100px); overflow-y: auto; z-index: 7; padding: 14px; display: flex; flex-direction: column; gap: 11px; scrollbar-width: thin; }
+  #card, #newTask { background: linear-gradient(var(--glass), var(--glass)), #0d1411; } /* opacas: se leen sobre la escena */
+  body.city #card { visibility: hidden; }
+  #card header { position: static; height: auto; padding: 0; gap: 11px; z-index: auto; }
+  #card header > div { flex: 1; min-width: 0; }
+  #card h2 { margin: 0; font-size: 16px; }
+  #card h3 { margin: 0 0 3px; font-size: 12px; color: var(--muted); font-weight: 600; }
+  #card small { color: var(--muted); }
+  #card p { margin: 0; overflow-wrap: anywhere; }
+  #card .face { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; color: #fff; background: rgba(0,0,0,.35); text-shadow: 0 1px 2px rgba(0,0,0,.5); }
+  #card .state { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+  #card .state .meta { color: var(--muted); }
+  #card .ask { background: rgba(251,191,36,.16); border: 1px solid #fbbf24; border-radius: 11px; padding: 10px 11px; display: flex; flex-direction: column; gap: 9px; align-items: flex-start; font-size: 13px; }
+  #card .result { white-space: pre-wrap; font-size: 13px; max-height: 260px; overflow-y: auto; background: rgba(0,0,0,.25); border-radius: 10px; padding: 9px 11px; user-select: text; scrollbar-width: thin; }
+  #card progress { width: 100%; height: 8px; accent-color: var(--accent); }
+  .row-agent { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 2px 8px; width: 100%; text-align: left; padding: 8px 10px; margin-top: 5px; border-radius: 11px; border: 1px solid transparent; background: var(--glass-2); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+  .row-agent:hover { border-color: var(--accent); }
+  .row-agent span { color: var(--muted); font-size: 12px; }
+  .row-agent small { grid-column: 2 / -1; }
+  #cam { position: fixed; z-index: 4; display: flex; gap: 5px; transform: translate(-100%, -100%); }
+  #cam button { width: 34px; height: 32px; border-radius: 9px; border: 1px solid var(--line); background: var(--glass); color: var(--text); font-size: 16px; line-height: 1; cursor: pointer; display: grid; place-items: center; }
+  #cam button:hover { background: var(--accent-soft); }
+  #cam svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  body.term-max #cam { visibility: hidden; }
+  #taskHeld { display: flex; align-items: center; gap: 8px; padding: 9px 12px; background: rgba(251,191,36,.14); border-bottom: 1px solid #fbbf24; font-size: 12.5px; flex: none; }
+  #taskHeld > div { flex: 1; min-width: 0; }
+  #taskHeld p { margin: 0; }
+  #taskHeld q { display: block; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #newTask { width: 540px; max-width: calc(100vw - 32px); }
+  #newTask form { display: flex; flex-direction: column; gap: 12px; }
+  #newTask h2 { margin: 0; font-size: 19px; }
+  #newTask textarea { width: 100%; min-height: 110px; resize: vertical; border-radius: 11px; border: 1px solid var(--line); background: rgba(0,0,0,.3); color: var(--text); font: inherit; font-size: 14.5px; padding: 11px 12px; }
+  #newTask textarea:focus-visible, #newTask select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #newTask label { display: flex; align-items: center; gap: 9px; }
+  #newTask select { flex: 1; min-width: 0; }
+  #newTask option { background: #111318; color: var(--text); }
+  #newTask .row { margin: 0; justify-content: flex-end; }
+  #taskNote { margin: 0; color: var(--muted); font-size: 12.5px; min-height: 2.7em; }
+
   #hint { position: fixed; top: 84px; left: 50%; transform: translateX(-50%); font-size: 12px; color: var(--muted); opacity: .7; z-index: 3; }
   #welcome { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); text-align: center; z-index: 3; padding: 26px 30px; max-width: 420px; display: none; }
   body.city #welcome { top: auto; bottom: 24px; transform: translateX(-50%); }
   #welcome b { font-size: 17px; display: block; margin-bottom: 6px; }
   #welcome p { color: var(--muted); margin: 0; }
-  @media (max-width: 1000px) { h1 small { display: none; } }
+  @media (max-width: 1000px) {
+    h1 small, #addProject .wide { display: none; }
+    header { gap: 9px; }
+    #rooms { min-width: 96px; }
+    #live { padding: 7px; }
+    #live span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  }
   @media (max-width: 1250px) { :root { --left-w: 210px; --right-w: 230px; } }
   @media (prefers-reduced-motion: reduce) { aside, #term, #talk { transition: none; } }
 </style>
@@ -204,7 +264,8 @@
   <h1><span id="brandName">Agentopolis</span><small id="brandTagline">Oficina</small></h1>
   <button id="openBoard" class="chip" title="Habla con Iris y mira a los agentes hacer tus tareas" aria-pressed="false"><span class="dot"></span>General<span id="boardBadge" hidden></span></button>
   <div id="rooms"></div>
-  <button id="addProject" class="chip add" title="Añadir la carpeta de un proyecto">+ Proyecto</button>
+  <button id="addProject" class="chip add" title="Añadir la carpeta de un proyecto" aria-label="Añadir un proyecto">+<span class="wide"> Proyecto</span></button>
+  <button id="addTask" class="btn" title="Encarga algo a tus agentes">＋ Nueva tarea</button>
   <button id="city" title="Ver la ciudad: una planta por proyecto" aria-label="Ver la ciudad" aria-pressed="false">🏙️</button>
   <button id="customize" title="Cambiar el nombre, el logo y el estilo de tu oficina" aria-label="Personalizar la oficina">🎨</button>
   <button id="focus" title="Modo foco: plegar los paneles laterales para ver la oficina" aria-label="Modo foco" aria-pressed="false">⛶</button>
@@ -243,7 +304,14 @@
 </aside>
 
 <div id="welcome" class="glass"><b>La oficina está vacía</b><p>Pulsa «+ Proyecto» y elige una carpeta para hablar con Claude Code desde aquí. Lo que hagas en el IDE también aparecerá.</p></div>
-<div id="hint">Arrastra para girar · rueda para zoom</div>
+<div id="hint">Arrastra para girar · rueda para zoom · clic para ver qué hace cada uno</div>
+<div id="card" class="glass" role="dialog" aria-labelledby="cardTitle" hidden></div>
+<div id="cam" role="group" aria-label="Cámara">
+  <button type="button" data-cam="in" title="Acercar" aria-label="Acercar"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+  <button type="button" data-cam="out" title="Alejar" aria-label="Alejar"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+  <button type="button" data-cam="reset" title="Centrar: volver a la vista del principio" aria-label="Centrar la vista"><svg viewBox="0 0 24 24"><path d="M4 11 12 4l8 7M6 10v9h12v-9"/></svg></button>
+  <button type="button" data-cam="focus" title="Enfocar lo que has elegido" aria-label="Enfocar lo elegido"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><circle cx="12" cy="12" r="2.5"/></svg></button>
+</div>
 
 <section id="term" class="glass" hidden>
   <div id="termGrip" role="separator" aria-orientation="horizontal" aria-label="Cambiar el alto de la terminal" aria-controls="term" title="Arrastra para cambiar el alto" tabindex="0"></div>
@@ -262,6 +330,7 @@
   </div>
   <div class="body">
     <div id="termNotice" hidden></div>
+    <div id="taskHeld" role="status" hidden></div>
     <div id="termScreen">
       <div id="termStart">
         <label class="pick" for="startProvider">Abrir con <select id="startProvider" class="btn"></select></label>
@@ -290,6 +359,16 @@
   <div class="row"><button class="btn" id="confirmOk"></button><button class="btn main" id="confirmCancel">Cancelar</button></div></dialog>
 <dialog id="remove" class="glass"><span id="removeText"></span>
   <div class="row"><button class="btn" id="removeOk">Quitar y cerrar</button><button class="btn" id="removeCancel">Cancelar</button></div></dialog>
+
+<dialog id="newTask" class="glass" aria-labelledby="newTaskTitle">
+  <form id="taskForm">
+    <h2 id="newTaskTitle">¿Qué quieres que hagan tus agentes?</h2>
+    <textarea id="taskText" maxlength="8000" aria-label="La tarea" placeholder="Por ejemplo: revisa los tests que fallan y arréglalos"></textarea>
+    <label>Dónde <select id="taskDest" class="btn"></select></label>
+    <p id="taskNote" role="status"></p>
+    <div class="row"><button type="button" class="btn" id="taskCancel">Cancelar</button><button type="submit" class="btn main">Enviar</button></div>
+  </form>
+</dialog>
 
 <dialog id="boardSettings" class="glass" aria-labelledby="boardSettingsTitle">
   <h2 id="boardSettingsTitle">Ajustes de las tareas</h2>

@@ -27,6 +27,7 @@ const SCREENS = {
     ctx.beginPath(); ctx.ellipse(128, 72, 22, 50, 0, 0, Math.PI * 2); ctx.stroke();
   }],
   otra: ['#14532d', ctx => { for (let i = 0; i < 3; i++) { ctx.fillStyle = '#86efac'; ctx.beginPath(); ctx.arc(80 + i * 48, 72, 13, 0, Math.PI * 2); ctx.fill(); } }],
+  espera: ['#b45309', ctx => { ctx.fillStyle = '#fff7ed'; ctx.font = '800 112px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('?', 128, 78); }],
   terminado: ['#1e3a8a', ctx => { ctx.strokeStyle = '#dbeafe'; ctx.lineWidth = 16; ctx.beginPath(); ctx.moveTo(82, 74); ctx.lineTo(116, 106); ctx.lineTo(178, 40); ctx.stroke(); }],
   fallido: ['#7f1d1d', ctx => { ctx.strokeStyle = '#fecaca'; ctx.lineWidth = 16; ctx.beginPath(); ctx.moveTo(92, 36); ctx.lineTo(164, 108); ctx.moveTo(164, 36); ctx.lineTo(92, 108); ctx.stroke(); }]
 };

@@ -1,5 +1,5 @@
 // La ciudad: tu edificio, con una planta por proyecto y General en el ático, rodeado de calles y edificios de adorno.
-// Solo el edificio cuenta algo: ventanas encendidas y siluetas = trabajando; luz roja = algo ha fallado.
+// Solo el edificio cuenta algo: ventanas encendidas y siluetas = trabajando; luz roja = algo ha fallado; ámbar = te esperan.
 import * as THREE from './vendor/three.module.min.js';
 import { mat, box, mix } from './mesh.js';
 import { brandSign } from './decor.js';
@@ -7,7 +7,7 @@ import { ISLAND_R, ROAD, OUTER_ROAD, ROADS, CARS, carAt, facing, planBlocks, roa
 
 const FLOOR_H = 2.1, BASE_H = 0.9;
 const BODY = { w: 9.6, d: 7.4 }, ATTIC = { w: 7.4, d: 5.6 };
-const COLORS = { windowOff: '#5b6b7a', lit: '#ffd98a', failed: '#ff4a4a' };
+const COLORS = { windowOff: '#5b6b7a', lit: '#ffd98a', failed: '#ff4a4a', waiting: '#ff8a00' };
 
 /** Muchas copias de una pieza en una sola llamada de dibujo. items: { p, s, c? } */
 function instanced(parent, geometry, material, items, shadow = true) {
@@ -164,7 +164,7 @@ export function createCity(theme, brand, { colorFor, onReady }) {
     const alarms = [-1, 1].flatMap(x => [-1, 1].map(z => box(group, 0.3, 0.3, 0.3, lamp, x * (BODY.w / 2 + 0.2), y + 0.4, z * (BODY.d / 2 + 0.2))));
     const people = new THREE.Group(); group.add(people);
     group.traverse(o => { o.userData.key = key; });
-    return { key, group, edge, glass, panes, alarms, people, spots, y, size, shown: null };
+    return { key, group, edge, lamp, glass, panes, alarms, people, spots, y, size, shown: null };
   }
   function dropFloor(f) {
     f.people.clear(); // sus piezas son compartidas
@@ -188,11 +188,12 @@ export function createCity(theme, brand, { colorFor, onReady }) {
     }
   }
   function paint(f) {
-    const { people, failed } = f.state, on = people.length > 0;
+    const { people, failed, waiting } = f.state, on = people.length > 0;
     f.glass.color.set(on ? COLORS.lit : failed ? '#7a3b3b' : COLORS.windowOff);
     f.glass.emissive.set(on ? COLORS.lit : failed ? COLORS.failed : '#000000');
     f.glass.emissiveIntensity = on ? 0.55 + night * 0.35 : 0.25;
-    for (const a of f.alarms) a.visible = failed;
+    f.lamp.color.set(waiting ? COLORS.waiting : COLORS.failed); f.lamp.emissive.set(waiting ? COLORS.waiting : COLORS.failed); f.lamp.emissiveIntensity = waiting ? 0.7 : 2;
+    for (const a of f.alarms) a.visible = failed || waiting > 0;
   }
 
   /** Pone el edificio al día. @returns {boolean} si ha cambiado su forma (hay que rehacer sombras y encuadre) */

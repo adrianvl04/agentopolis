@@ -2,12 +2,14 @@
 import * as THREE from './vendor/three.module.min.js';
 import { brandSign, teamZones, addAccessory, inkFor } from './decor.js';
 import { mat, box as addBox, shared } from './mesh.js';
-import { ACTIVITIES, activityOf, turnProgress, floorsOf, lightAt, deskRoute, cafeRoute } from './model.js';
+import { ACTIVITIES, IRIS, activityOf, turnProgress, floorsOf, lightAt, deskRoute, cafeRoute, statusOf, waitingFor, zoneAgents } from './model.js';
 import { makeScreen, makeBeacon, pulseBeacons, createLamps, createBoard, addCafe, addShelf, addPlant, CAFE_SPOTS } from './furniture.js';
 import { createCity } from './city.js';
 import { downloadSnapshot } from './snapshot.js';
 import { connected, loadConfig, on, pickFolder, send } from './bridge.js';
-import { showProject } from './terminal.js';
+import { goToTerminal, sendTask, showProject } from './terminal.js';
+import { closeCard, focusCard, openCard, showCard } from './card.js';
+import { openTask } from './task.js';
 import { freeRect, frustum, isFolded, stackLabels } from './viewport.js';
 import { openSetup } from './setup.js';
 import { providerOf } from './providers.js';
@@ -86,9 +88,12 @@ const STATUS = {
   esperando: { c: '#94a3b8', t: 'esperando' },
   terminado: { c: '#60a5fa', t: 'terminado' },
   fallido: { c: '#f87171', t: 'con error' },
+  permiso: { c: '#fbbf24', t: 'necesita tu permiso' },
+  respuesta: { c: '#fbbf24', t: 'espera tu respuesta' },
   fuera: { c: '#64748b', t: 'fuera' }
 };
 const st = s => STATUS[s] || { c: '#94a3b8', t: s || '—' };
+const isAsking = s => s === 'permiso' || s === 'respuesta';
 const ago = t => { const s = Math.max(0, Math.round((Date.now() - t) / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h`; };
 const hhmm = t => new Date(t).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
@@ -108,14 +113,15 @@ const scene = new THREE.Scene();
 // la cámara sobrevive a la recarga por cambio de office.json
 const CAM_KEY = 'agentopolis.camera';
 // una cámara por vista; en la ciudad, la altura y el tamaño dependen del edificio hasta que se toque la rueda
-const cams = {
-  office: { viewSize: 30, theta: Math.PI / 4, phi: 0.62, targetY: 0 },
-  city: { viewSize: 40, theta: Math.PI / 4, phi: 0.5, targetY: 0, zoomed: false }
+const HOME = {
+  office: { viewSize: 30, theta: Math.PI / 4, phi: 0.62, targetX: 0, targetY: 0, targetZ: 0 },
+  city: { viewSize: 40, theta: Math.PI / 4, phi: 0.5, targetX: 0, targetY: 0, targetZ: 0 }
 };
+const cams = { office: { ...HOME.office }, city: { ...HOME.city, zoomed: false } };
 let view = 'office';
 let viewChosen = false; // ya se sabe con qué vista se abre
 const inCity = () => view === 'city';
-const validCam = c => c && ['viewSize', 'theta', 'phi', 'targetY'].every(k => Number.isFinite(c[k]));
+const validCam = c => c && Object.keys(HOME.office).every(k => Number.isFinite(c[k]));
 try {
   const saved = JSON.parse(sessionStorage.getItem(CAM_KEY) || 'null');
   sessionStorage.removeItem(CAM_KEY); // solo para la recarga por config, no para un F5 manual
@@ -125,12 +131,12 @@ try {
     viewChosen = true;
   }
 } catch { /* sin sessionStorage: cámara por defecto */ }
-const saveCamera = () => { try { sessionStorage.setItem(CAM_KEY, JSON.stringify({ view, ...cams, city: { ...cams.city, ...(tween && tween.from) } })); } catch { /* ignorado */ } };
+const saveCamera = () => { try { sessionStorage.setItem(CAM_KEY, JSON.stringify({ view, ...cams, city: { ...cams.city, ...(tween && tween.enter && tween.from) } })); } catch { /* ignorado */ } };
 const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 300);
 function placeCamera() {
-  const r = 90, { theta, phi, targetY } = cams[view];
-  camera.position.set(r * Math.cos(phi) * Math.sin(theta), targetY + r * Math.sin(phi), r * Math.cos(phi) * Math.cos(theta));
-  camera.lookAt(0, targetY, 0);
+  const r = 90, { theta, phi, targetX, targetY, targetZ } = cams[view];
+  camera.position.set(targetX + r * Math.cos(phi) * Math.sin(theta), targetY + r * Math.sin(phi), targetZ + r * Math.cos(phi) * Math.cos(theta));
+  camera.lookAt(targetX, targetY, targetZ);
   camera.updateMatrixWorld();
 }
 // la escena se centra en el hueco que dejan la cabecera, los paneles y la terminal
@@ -145,6 +151,7 @@ function resize() {
     : { w, h, header, left: boxOf($('#left')), right: boxOf($('#right')), term: boxOf($('#term')) || boxOf($('#talk')) });
   Object.assign(camera, frustum({ w, h, rect, viewSize: cams[view].viewSize }));
   camera.updateProjectionMatrix();
+  Object.assign($('#cam').style, { left: `${Math.round(rect.x + rect.w - 14)}px`, top: `${Math.round(rect.y + rect.h - 12)}px` });
 }
 addEventListener('resize', () => { resize(); wake(); });
 // plegar paneles o cambiar el alto de la terminal también cambia el hueco libre
@@ -156,13 +163,13 @@ const relayout = new ResizeObserver(() => {
 for (const s of ['#left', '#right', '#term', '#talk']) relayout.observe($(s));
 placeCamera(); resize();
 
-// controles: arrastrar gira, rueda acerca y, en la ciudad, un clic entra en la planta
+// controles: arrastrar gira, rueda acerca y un clic entra en una planta o abre la ficha de lo que hay debajo
 const CLICK_PX = 5;
 let drag = null;
 const ndcOf = e => new THREE.Vector2(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2);
-canvas.addEventListener('pointerdown', e => { const { theta, phi } = cams[view]; drag = { x: e.clientX, y: e.clientY, theta, phi, moved: false }; canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointerdown', e => { if (tween && !tween.enter) tween = null; const { theta, phi } = cams[view]; drag = { x: e.clientX, y: e.clientY, theta, phi, moved: false }; canvas.setPointerCapture(e.pointerId); });
 canvas.addEventListener('pointermove', e => {
-  if (!drag) { if (inCity()) hoverFloor(city.pick(ndcOf(e), camera)); return; }
+  if (!drag) { if (inCity()) hoverFloor(city.pick(ndcOf(e), camera)); else hoverPick(pickAt(e)); return; }
   if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < CLICK_PX) return;
   drag.moved = true;
   cams[view].theta = drag.theta - (e.clientX - drag.x) * 0.006;
@@ -172,20 +179,24 @@ canvas.addEventListener('pointermove', e => {
 canvas.addEventListener('pointerup', e => {
   const click = drag && !drag.moved && e.button === 0;
   drag = null;
-  if (!click || !inCity()) return;
+  if (!click) return;
+  if (!inCity()) { usePick(pickAt(e)); return; }
   const key = city.pick(ndcOf(e), camera);
   if (key) enterFloor(key);
 });
 canvas.addEventListener('pointercancel', () => { drag = null; });
-canvas.addEventListener('pointerleave', () => hoverFloor(null));
-function zoom(e) {
-  if (tween) return; // está entrando en una planta
+canvas.addEventListener('pointerleave', () => { hoverFloor(null); hoverPick(null); });
+function zoomBy(factor) {
+  if (tween && tween.enter) return; // está entrando en una planta
+  tween = null;
   const cam = cams[view];
-  cam.viewSize = Math.min(inCity() ? 80 : 60, Math.max(12, cam.viewSize * (e.deltaY > 0 ? 1.1 : 0.9)));
+  cam.viewSize = Math.min(inCity() ? 80 : 60, Math.max(MIN_VIEW, cam.viewSize * factor));
   if (inCity()) cam.zoomed = true;
   resize(); wake();
 }
-for (const s of ['#scene', '#cityLabels']) $(s).addEventListener('wheel', zoom, { passive: true });
+const MIN_VIEW = 9;
+const zoom = e => zoomBy(e.deltaY > 0 ? 1.1 : 0.9);
+for (const s of ['#scene', '#labels', '#cityLabels']) $(s).addEventListener('wheel', zoom, { passive: true });
 
 // luces
 const hemi = new THREE.HemisphereLight(...T.hemiLight);
@@ -274,6 +285,43 @@ for (const [px, pz] of pods) {
 
 const lamps = createLamps(scene, DESKS.map(d => d.at), T);
 
+// ---------------------------------------------------------------- qué hay bajo el ratón
+// cajas invisibles: se acierta aunque se pinche en la silla, en la mesa o en el monitor
+const hitM = new THREE.MeshBasicMaterial({ visible: false });
+const hits = [];
+function hitBox(pick, w, h, d, x, y, z) {
+  const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), hitM);
+  b.position.set(x, y, z); b.updateMatrixWorld(); b.userData.pick = pick; hits.push(b);
+}
+DESKS.forEach(({ at: [x, z] }, i) => hitBox({ kind: 'desk', id: i }, 2.4, 1.7, 2.1, x, 0.9, z - 0.1));
+pods.forEach(([x, z], i) => hitBox({ kind: 'zone', id: i }, 8.4, 0.06, 4.4, x, 0.05, z + 0.35));
+hitBox({ kind: 'board', id: 0 }, 0.3, 2.7, 5.9, -W / 2 + 0.3, 1.85, 0);
+hitBox({ kind: 'table', id: 0 }, 6.4, 1.8, 2.8, 0, 0.9, 0);
+const ray = new THREE.Raycaster();
+/** Lo que hay en ese punto: { kind: 'agent' | 'zone' | 'board' | 'table', id }, o null. */
+function pickAt(e) {
+  const people = [...ents.values()].map(x => x.person);
+  ray.setFromCamera(ndcOf(e), camera);
+  const hit = ray.intersectObjects([...hits, ...(iris.visible ? [iris] : []), ...people], true)[0];
+  if (!hit) return null;
+  let o = hit.object;
+  while (o && !o.userData.pick) o = o.parent;
+  const pick = o && o.userData.pick;
+  if (!pick || pick.kind !== 'desk') return pick || null;
+  // un puesto es de quien se sienta en él, y si está vacío, de su equipo
+  const [owner] = [...ents.values()].filter(x => x.desk === pick.id).sort((a, b) => (b.agent.status === 'trabajando') - (a.agent.status === 'trabajando'));
+  return owner ? { kind: 'agent', id: owner.agent.id } : { kind: 'zone', id: Math.floor(pick.id / 3) };
+}
+let hoverId = null;
+function hoverPick(pick) {
+  canvas.style.cursor = pick ? 'pointer' : '';
+  const id = pick && pick.kind === 'agent' ? pick.id : null;
+  if (id === hoverId) return;
+  hoverId = id;
+  irisLabel.classList.toggle('hover', id === IRIS);
+  for (const [key, e] of ents) e.label.classList.toggle('hover', key === id);
+}
+
 // ---------------------------------------------------------------- personas
 function makePerson(name, { boss = false } = {}) {
   const h = hash(name), look = PEOPLE[name] || {};
@@ -331,13 +379,24 @@ function dropEntity(e) {
 const IRIS_POS = new THREE.Vector3(-3.9, 0, 0);
 const iris = makePerson('Iris', { boss: true });
 iris.position.copy(IRIS_POS); iris.rotation.y = Math.PI / 2;
+iris.userData.pick = { kind: 'agent', id: IRIS };
 const irisRing = new THREE.Mesh(new THREE.RingGeometry(0.6, 0.82, 32), new THREE.MeshBasicMaterial({ color: T.accent, transparent: true, opacity: 0.8 }));
 irisRing.rotation.x = -Math.PI / 2; irisRing.position.set(IRIS_POS.x, 0.07, IRIS_POS.z); scene.add(irisRing);
 
 // ---------------------------------------------------------------- etiquetas HTML
 const labelsEl = $('#labels'), cityLabelsEl = $('#cityLabels');
-function makeLabel(boss) { const d = document.createElement('div'); d.className = 'lbl' + (boss ? ' boss' : ''); labelsEl.appendChild(d); return d; }
-const irisLabel = makeLabel(true);
+function makeLabel(id) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = id === IRIS ? 'lbl boss' : 'lbl';
+  b.onclick = e => usePick({ kind: 'agent', id }, e.detail ? null : b); // con el teclado, el foco pasa a la ficha
+  labelsEl.appendChild(b); return b;
+}
+const irisLabel = makeLabel(IRIS);
+// sala sin estrenar: que se vea qué hacer
+const cta = document.createElement('button');
+Object.assign(cta, { type: 'button', className: 'lbl cta', textContent: 'Dale una tarea a Iris', onclick: () => newTask() });
+labelsEl.appendChild(cta);
+const ctaAt = { position: new THREE.Vector3(0.6, 0, 4.4) }; // delante de la mesa, sin tapar a Iris
 const tmpV = new THREE.Vector3();
 function placeLabel(el, obj, y = 2.3) {
   tmpV.set(obj.position.x, obj.position.y + y, obj.position.z).project(camera);
@@ -396,7 +455,7 @@ function takeSeat(e) {
   e.person.position.copy(e.seat); e.person.rotation.y = 0; e.at = 'desk'; sit(e.person, true);
   if (e.agent) lightRing(e);
 }
-function lightRing(e) { const { material } = DESKS[e.desk].ring; material.color.set(st(e.agent.status).c); material.opacity = 0.85; }
+function lightRing(e) { const { material } = DESKS[e.desk].ring; material.color.set(st(e.shown).c); material.opacity = 0.85; }
 function takeCafe(e) {
   const spot = CAFE_SPOTS[e.spot];
   e.person.position.set(spot.at[0], 0, spot.at[1]); e.person.rotation.y = spot.turn; e.at = 'cafe'; sit(e.person, !!spot.seated);
@@ -404,8 +463,9 @@ function takeCafe(e) {
 }
 /** Nombre, rol y qué hace. En el café están muy juntos: basta el nombre. */
 function paintLabel(e) {
-  const a = e.agent, act = ACTIVITIES[activityOf(a.lastTool)];
-  const does = a.status === 'trabajando' ? `${act.icon} ${act.verb}`.trim() : `${a.status === 'terminado' ? '✓ ' : ''}${st(a.status).t}`;
+  const a = e.agent, act = ACTIVITIES[activityOf(a.lastTool)], asks = isAsking(e.shown);
+  const does = asks ? `✋ ${st(e.shown).t}` : a.status === 'trabajando' ? `${act.icon} ${act.verb}`.trim() : `${a.status === 'terminado' ? '✓ ' : ''}${st(a.status).t}`;
+  e.label.classList.toggle('ask', asks);
   setHtml(e.label, e.at === 'cafe' ? `${esc(a.name)} <em>✓</em>`
     : `${esc(a.name)}${roleOf(a.name) ? ` <b>· ${esc(roleOf(a.name))}</b>` : ''} <em>· ${esc(does)}</em>`);
 }
@@ -455,7 +515,7 @@ function syncEntities(room) {
   }
   for (const d of DESKS) { d.ring.material.opacity = 0; d.beacon.visible = false; d.screen.show('apagada'); }
   // en un puesto compartido manda el último en el anillo y la pantalla: antes un fallo que un final, y antes quien trabaja
-  const rank = a => ['fallido', 'trabajando'].indexOf(a.status);
+  const rank = a => ['fallido', 'trabajando', 'permiso', 'respuesta'].indexOf(statusOf(room, a.id));
   const ordered = Object.values(agents).sort((x, y) => rank(x) - rank(y));
   for (const a of ordered) {
     let e = ents.get(a.id);
@@ -463,7 +523,8 @@ function syncEntities(room) {
     if (!e) {
       const person = makePerson(a.name), { slot, seat } = seatFor(di);
       const fresh = a.status === 'trabajando' && Date.now() - a.startedAt < 15000;
-      e = { person, label: makeLabel(false), desk: di, slot, seat, link: null, walk: null, next: null, pauseUntil: 0, spot: null, folder: null, at: 'fuera' };
+      person.userData.pick = { kind: 'agent', id: a.id };
+      e = { person, label: makeLabel(a.id), desk: di, slot, seat, link: null, walk: null, next: null, pauseUntil: 0, spot: null, folder: null, at: 'fuera' };
       ents.set(a.id, e);
       if (fresh) { person.position.set(IRIS_POS.x + 0.2, 0, 1.1); walk(e, deskRoute(seatXZ(e)).slice(1), () => takeSeat(e)); }
       else if (a.status === 'terminado' && (e.spot = cafeSpot()) !== null) takeCafe(e);
@@ -471,19 +532,22 @@ function syncEntities(room) {
       placeLabel(e.label, person); // sin esperar al siguiente fotograma, que la dejaría un instante en la esquina
     }
     const finished = a.status === 'terminado' && e.agent && e.agent.status === 'trabajando';
-    e.agent = a;
+    e.agent = a; e.shown = statusOf(room, a.id);
     if (finished) deliver(e);
     const col = colorFor(a.name), working = a.status === 'trabajando', kind = activityOf(a.lastTool);
     if (e.at === 'desk') lightRing(e);
-    desk.screen.show(working ? kind : a.status === 'fallido' ? 'fallido' : 'terminado');
+    desk.screen.show(isAsking(e.shown) ? 'espera' : working ? kind : a.status === 'fallido' ? 'fallido' : 'terminado');
     if (a.status === 'fallido' && a.turn === room.turn) desk.beacon.visible = true; // como la luz roja de la ciudad
     if (a.status === 'trabajando' && !e.link) e.link = makeLink(desk, col);
     if (a.status !== 'trabajando' && e.link) { dropLink(e.link); e.link = null; }
     paintLabel(e);
   }
-  const irisSt = room ? room.iris.status : 'fuera';
+  const irisSt = room ? statusOf(room, IRIS) : 'fuera', irisAsks = isAsking(irisSt);
   irisRing.material.color.set(st(irisSt).c);
-  irisLabel.innerHTML = `Iris${roleOf('Iris') ? ` <b>· ${esc(roleOf('Iris'))}</b>` : ''} <em>· ${esc(st(irisSt).t)}</em>`;
+  irisLabel.classList.toggle('ask', irisAsks);
+  setHtml(irisLabel, `Iris${roleOf('Iris') ? ` <b>· ${esc(roleOf('Iris'))}</b>` : ''} <em>· ${irisAsks ? '✋ ' : ''}${esc(st(irisSt).t)}</em>`);
+  const idle = !room || (['esperando', 'fuera'].includes(irisSt) && !ordered.length);
+  cta.style.display = idle && (room || currentProject()) ? '' : 'none';
   iris.visible = !!room; irisRing.visible = !!room; irisLabel.style.display = room ? '' : 'none';
 }
 
@@ -492,8 +556,9 @@ const BOARD_ITEMS = 5;
 function boardData(room) {
   if (!room) return { title: 'PIZARRA', task: 'Sin tareas todavía', done: 0, total: 0, items: [] };
   const { agents, done, total } = turnProgress(room);
-  const ordered = [...agents].sort((a, b) => (b.status === 'trabajando') - (a.status === 'trabajando') || b.startedAt - a.startedAt);
-  const items = ordered.slice(0, BOARD_ITEMS).map(a => ({ text: `${a.name}: ${a.description}`, color: st(a.status).c, done: a.status !== 'trabajando' }));
+  const rank = a => (waitingFor(room, a.id) ? 2 : a.status === 'trabajando' ? 1 : 0);
+  const ordered = [...agents].sort((a, b) => rank(b) - rank(a) || b.startedAt - a.startedAt);
+  const items = ordered.slice(0, BOARD_ITEMS).map(a => ({ text: `${a.name}: ${waitingFor(room, a.id) ? `${st(statusOf(room, a.id)).t} · ` : ''}${a.description}`, color: st(statusOf(room, a.id)).c, done: a.status !== 'trabajando' }));
   if (ordered.length > BOARD_ITEMS) items[BOARD_ITEMS - 1] = { text: `y ${ordered.length - BOARD_ITEMS + 1} encargos más`, color: '#cbd5e1', done: true };
   return { title: room.board ? 'TAREAS DE GENERAL' : 'TAREA ACTUAL', task: room.iris.task || (total ? 'En marcha' : 'Sin tareas todavía'), done, total, items };
 }
@@ -530,8 +595,8 @@ function refreshCity() {
   const selectedKey = selectedFloor(), focused = document.activeElement;
   for (const f of [...floors].reverse()) { // de arriba abajo también al recorrerlas con el tabulador
     const el = floorLabel(f.key), n = f.people.length;
-    el.className = `floor ${n ? 'busy' : ''} ${f.failed ? 'failed' : ''} ${f.key === selectedKey ? 'on' : ''} ${f.key === hovered ? 'hover' : ''}`;
-    const state = [n ? `${n} trabajando` : '', f.failed ? 'con error' : ''].filter(Boolean).join(', ');
+    el.className = `floor ${n ? 'busy' : ''} ${f.failed ? 'failed' : ''} ${f.waiting ? 'waiting' : ''} ${f.key === selectedKey ? 'on' : ''} ${f.key === hovered ? 'hover' : ''}`;
+    const state = [f.waiting ? 'te esperan' : '', n ? `${n} trabajando` : '', f.failed ? 'con error' : ''].filter(Boolean).join(', ');
     el._w = 0; // hay que volver a medirlo
     setHtml(el, `<span class="sd"></span><span class="name">${esc(f.name)}</span>${state ? `<em>· ${state}</em>` : ''}`);
     if (rebuilt || !el.isConnected) cityLabelsEl.append(el);
@@ -543,11 +608,13 @@ function refreshCity() {
   city.mark(selectedKey, hovered);
   if (rebuilt) frameCity();
 }
+const cityFrame = () => ({ targetY: city.height / 2, viewSize: Math.max(30, city.height + 13) });
 /** Encuadra el edificio entero, salvo que el usuario haya elegido otro zoom. */
 function frameCity() {
   if (tween) return;
-  cams.city.targetY = city.height / 2;
-  if (!cams.city.zoomed) cams.city.viewSize = Math.max(30, city.height + 13);
+  const { targetY, viewSize } = cityFrame();
+  cams.city.targetY = targetY;
+  if (!cams.city.zoomed) cams.city.viewSize = viewSize;
   if (inCity()) { placeCamera(); resize(); }
 }
 // los rótulos van a la derecha del edificio, gire como gire, sin pisarse y sin salirse de la ventana
@@ -573,10 +640,11 @@ function moveCityLabel(el, { x, y }) {
   el.style.transform = `translate3d(${x}px, ${y}px, 0) translateY(-50%)`;
 }
 
-let tween = null; // acercamiento a una planta antes de entrar
+// movimiento de cámara en marcha: { start, from, to } y, si es la entrada a una planta, enter = su clave
+let tween = null;
 const ENTER_MS = 450;
 function setView(next) {
-  if (tween) Object.assign(cams.city, tween.from); // al volver, la ciudad entera
+  if (tween) Object.assign(cams[view], tween.enter ? tween.from : tween.to); // al volver, la ciudad entera
   tween = null;
   if (next === 'office') {
     finishWalks();
@@ -585,24 +653,49 @@ function setView(next) {
   view = next;
   document.body.classList.toggle('city', inCity());
   $('#city').setAttribute('aria-pressed', String(inCity()));
-  hoverFloor(null);
-  if (inCity()) frameCity();
+  hoverFloor(null); hoverPick(null);
+  if (inCity()) { closeCard({ focus: false }); frameCity(); }
   placeCamera(); resize(); markShadows(); wake();
 }
 function enterFloor(key) {
-  if (tween) return;
+  if (tween && tween.enter) return;
   const floor = city.anchors().find(f => f.key === key);
   if (calm.matches || !floor) { select(key); return; }
-  const { viewSize, targetY } = cams.city;
-  tween = { key, start: performance.now(), from: { viewSize, targetY }, to: { viewSize: 9, targetY: floor.y } };
+  moveCamera({ viewSize: 9, targetX: 0, targetY: floor.y, targetZ: 0 }, key);
+}
+function moveCamera(to, enter = null) {
+  const cam = cams[view], from = Object.fromEntries(Object.keys(to).map(k => [k, cam[k]]));
+  // por el lado más corto, aunque se hayan dado varias vueltas
+  if ('theta' in to) from.theta = to.theta + Math.atan2(Math.sin(cam.theta - to.theta), Math.cos(cam.theta - to.theta));
+  tween = { enter, start: performance.now(), from, to };
+  if (calm.matches) { tween = null; Object.assign(cam, to); placeCamera(); resize(); }
   wake(ENTER_MS + 200);
 }
 function stepTween(now) {
-  const { key, start, from, to } = tween, k = Math.min(1, Math.max(0, now - start) / ENTER_MS), ease = k * k * (3 - 2 * k);
-  for (const p of ['viewSize', 'targetY']) cams.city[p] = from[p] + (to[p] - from[p]) * ease;
+  const { enter, start, from, to } = tween, k = Math.min(1, Math.max(0, now - start) / ENTER_MS), ease = k * k * (3 - 2 * k);
+  for (const p of Object.keys(to)) cams[view][p] = from[p] + (to[p] - from[p]) * ease;
   placeCamera(); resize();
-  if (k === 1) select(key);
+  if (k < 1) return;
+  if (enter) select(enter); else tween = null;
 }
+/** Botón Enfocar: acerca a lo elegido o, si no hay nada elegido, a la planta o al edificio. */
+function focusTarget() {
+  if (inCity()) return { viewSize: city.height + 5, targetX: 0, targetY: city.height / 2, targetZ: 0 };
+  const near = (x, y, z, viewSize) => ({ viewSize, targetX: x, targetY: y, targetZ: z });
+  if (!picked) return near(0, 0, 0, 24);
+  if (picked.kind === 'zone') return near(pods[picked.id][0], 0.8, pods[picked.id][1], 11);
+  if (picked.kind === 'board') return near(-W / 2, 1.8, 0, 9);
+  const { x, z } = picked.id === IRIS ? IRIS_POS : ents.get(picked.id).person.position;
+  return near(x, 1, z, 9);
+}
+$('#cam').addEventListener('click', e => {
+  const b = e.target.closest('[data-cam]'); if (!b || (tween && tween.enter)) return;
+  if (b.dataset.cam === 'in') zoomBy(0.8);
+  else if (b.dataset.cam === 'out') zoomBy(1.25);
+  else if (b.dataset.cam === 'focus') { if (inCity()) cams.city.zoomed = true; moveCamera(focusTarget()); }
+  else if (inCity()) { cams.city.zoomed = false; moveCamera({ ...HOME.city, ...cityFrame() }); }
+  else moveCamera({ ...HOME.office });
+});
 $('#city').addEventListener('click', () => setView(inCity() ? 'office' : 'city'));
 
 // ---------------------------------------------------------------- luz según la hora
@@ -617,6 +710,82 @@ function applyDaylight() {
   winM.color.set(T.window).lerp(NIGHT_SKY, night * 0.85); winM.emissiveIntensity = 0.25 * (1 - night);
   lamps.setNight(night); city.setNight(night); wake(300);
 }
+
+// ---------------------------------------------------------------- la ficha y la tarea nueva
+let picked = null; // lo que enseña la ficha: { kind: 'agent' | 'zone' | 'board', id }
+/** Abre lo que se ha pulsado. from: el elemento enfocado, si se ha hecho con el teclado. */
+function usePick(pick, from = null) {
+  if (!pick) return;
+  if (pick.kind === 'table') { newTask(); return; }
+  openCard(from, () => { picked = null; markPicked(); });
+  picked = pick;
+  renderCard(); markPicked();
+  if (from) focusCard();
+}
+const cardActions = {
+  open: id => usePick({ kind: 'agent', id }, $('#cardClose')),
+  terminal: () => goToTerminal(),
+  newTask: () => newTask()
+};
+const toolName = w => (w.tool ? ` para usar ${w.tool}` : '');
+function askOf(room, id) {
+  const w = waitingFor(room, id); if (!w) return undefined;
+  const p = currentProject(), here = !!(room.term && p && p.term.open);
+  const what = w.kind === 'respuesta' ? 'Te ha hecho una pregunta y espera tu respuesta.' : `Necesita tu permiso${toolName(w)}.`;
+  return { text: `${what} ${here ? 'Contéstale en la terminal.' : 'Contéstale en el IDE o la terminal donde tengas abierta esa conversación.'}`, terminal: here };
+}
+const personOf = room => a => ({ id: a.id, name: a.name, status: st(statusOf(room, a.id)), task: a.description });
+function cardData(room) {
+  const { kind, id } = picked;
+  if (kind === 'zone') {
+    const team = TEAMS.find(t => t.pod === id), people = zoneAgents(room, id).map(personOf(room));
+    return { key: `zone${id}`, title: (team && team.label) || 'Equipo', subtitle: 'Equipo', color: team && team.color, lists: people.length ? [{ title: 'Agentes', people }] : [], empty: people.length ? '' : 'Nadie de este equipo tiene tarea ahora.' };
+  }
+  if (kind === 'board') {
+    const { agents, done, total } = turnProgress(room), of = test => agents.filter(test).map(personOf(room));
+    const waits = [...(waitingFor(room, IRIS) ? [{ id: IRIS, name: 'Iris', status: st(statusOf(room, IRIS)) }] : []), ...Object.values(room.agents).filter(a => waitingFor(room, a.id)).map(personOf(room))];
+    const lists = [['Te esperan', waits], ['Ha fallado', of(a => a.status === 'fallido')], ['En marcha', of(a => a.status === 'trabajando' && !waitingFor(room, a.id))], ['Terminado', of(a => a.status === 'terminado')]];
+    return { key: 'board', title: 'Resumen', subtitle: room.project, task: room.iris.task, progress: total ? { done, total } : undefined,
+      lists: lists.filter(([, people]) => people.length).map(([title, people]) => ({ title, people })), empty: room.iris.task || total ? '' : 'Todavía no hay tareas.', newTask: true };
+  }
+  if (id === IRIS) {
+    const s = statusOf(room, IRIS);
+    return { key: IRIS, title: 'Iris', subtitle: roleOf('Iris') || 'Coordinadora', color: irisShirt(), status: st(s), meta: isAsking(s) ? '' : room.iris.lastTool, ask: askOf(room, IRIS), task: room.iris.task, resultTitle: 'Última respuesta', result: room.iris.result, newTask: true };
+  }
+  const a = room.agents[id]; if (!a) return null;
+  const time = a.status === 'trabajando' ? ago(a.startedAt) : a.endedAt ? `${Math.round((a.endedAt - a.startedAt) / 1000)}s` : '';
+  return { key: id, title: a.name, subtitle: [roleOf(a.name), a.type].filter(Boolean).join(' · '), color: colorFor(a.name), status: st(statusOf(room, id)),
+    meta: [time, a.tools ? `${a.tools} ${a.tools === 1 ? 'acción' : 'acciones'}` : ''].filter(Boolean).join(' · '), ask: askOf(room, id), task: a.description,
+    resultTitle: 'Resultado', result: a.result, empty: a.status !== 'trabajando' && !a.result ? 'No hay resumen del resultado. Míralo en la conversación.' : '' };
+}
+function renderCard() {
+  if (!picked) return;
+  const room = currentRoom(), data = room && cardData(room);
+  if (data) showCard(data, cardActions); else closeCard();
+}
+function markPicked() {
+  for (const el of document.querySelectorAll('[data-agent]')) el.classList.toggle('sel', !!picked && picked.kind === 'agent' && el.dataset.agent === picked.id);
+}
+// las tarjetas de los paneles también abren la ficha
+function useRow(e) {
+  const el = e.target.closest('[data-agent]'); if (!el) return;
+  if (e.type === 'keydown') { if (e.key !== 'Enter' && e.key !== ' ') return; e.preventDefault(); }
+  usePick({ kind: 'agent', id: el.dataset.agent }, e.type === 'keydown' ? el : null);
+}
+for (const s of ['#agents', '#tasks']) for (const type of ['click', 'keydown']) $(s).addEventListener(type, useRow);
+
+function newTask() {
+  const p = currentProject();
+  openTask({
+    projects, selected: inGeneral() ? GENERAL : p && p.key,
+    isBusy: x => x.rooms.slice(0, 1).some(id => rooms[id] && !rooms[id].closed && !['esperando', 'fuera'].includes(rooms[id].iris.status)),
+    onSend(key, text) {
+      select(key);
+      if (key === GENERAL) send('chat:say', { text }); else sendTask(text);
+    }
+  });
+}
+$('#addTask').addEventListener('click', newTask);
 
 // ---------------------------------------------------------------- paneles
 const irisShirt = () => (PEOPLE.Iris && PEOPLE.Iris.shirt) || '#16a34a';
@@ -661,7 +830,7 @@ $('#focus').addEventListener('click', () => {
 });
 function railHtml(cur, agents) {
   const running = agents.filter(a => a.status === 'trabajando').length;
-  const people = cur ? [avatar('Iris', true, cur.iris.status), ...agents.slice(0, RAIL_AVATARS - 1).map(a => avatar(a.name, false, a.status))] : [];
+  const people = cur ? [avatar('Iris', true, statusOf(cur, IRIS)), ...agents.slice(0, RAIL_AVATARS - 1).map(a => avatar(a.name, false, statusOf(cur, a.id)))] : [];
   const extra = agents.length > RAIL_AVATARS - 1 ? `<span class="more">+${agents.length - RAIL_AVATARS + 1}</span>` : '';
   const left = people.join('') + extra + '<span class="vlabel">Agentes</span>';
   const right = `<span class="ico" aria-hidden="true">☰</span><span class="badge ${running ? '' : 'idle'}" title="${running} en marcha">${running}</span><span class="vlabel">${running ? 'Tareas en marcha' : 'Sin tareas'}</span>`;
@@ -669,9 +838,16 @@ function railHtml(cur, agents) {
 }
 // solo toca la página si algo ha cambiado: así no se pierden clics al repintar cada segundo
 function setHtml(el, html) { if (el._html !== html) { el._html = html; el.innerHTML = html; } }
+/** Como setHtml, pero devuelve el foco a la tarjeta del mismo agente si estaba en una. */
+function setRows(el, html) {
+  const focused = el.contains(document.activeElement) && document.activeElement.dataset.agent;
+  setHtml(el, html);
+  if (focused && !el.contains(document.activeElement)) { const again = el.querySelector(`[data-agent="${CSS.escape(focused)}"]`); if (again) again.focus(); }
+}
+const waits = p => p.rooms.some(id => rooms[id] && !rooms[id].closed && (rooms[id].waiting || []).length);
 function renderPanels() {
   const cur = currentRoom(), project = currentProject();
-  const chips = projects.map(p => `<button class="chip ${project && p.key === project.key ? 'on' : ''}" data-key="${esc(p.key)}" title="${esc(p.cwd)}"><span class="dot ${p.live.length || p.term.open ? 'live' : ''}"></span>${esc(p.name)}${p.term.open ? ' ›_' : ''}<span class="x" data-remove title="Quitar de la oficina (no borra nada del disco)">×</span></button>`).join('');
+  const chips = projects.map(p => `<button class="chip ${project && p.key === project.key ? 'on' : ''}" data-key="${esc(p.key)}" title="${waits(p) ? 'Te están esperando · ' : ''}${esc(p.cwd)}"><span class="dot ${waits(p) ? 'wait' : p.live.length || p.term.open ? 'live' : ''}"></span>${esc(p.name)}${p.term.open ? ' ›_' : ''}<span class="x" data-remove title="Quitar de la oficina (no borra nada del disco)">×</span></button>`).join('');
   setHtml($('#rooms'), chips);
   fadeRooms();
   const live = project ? project.live.map(id => rooms[id]).filter(Boolean) : [];
@@ -679,7 +855,7 @@ function renderPanels() {
     ? live.map(r => `<button class="chip ${cur && r.id === cur.id ? 'on' : ''}" data-id="${esc(r.id)}" title="${esc(r.iris.task)}">${esc(providerOf(r.provider).short)} · ${r.term ? 'Oficina' : 'IDE'} · ${hhmm(r.startedAt).slice(0, 5)}</button>`).join('') : '');
   $('#welcome').style.display = project || inGeneral() ? 'none' : 'block';
 
-  const agents = cur ? Object.values(cur.agents).sort((a, b) => (a.status === 'trabajando' ? 0 : 1) - (b.status === 'trabajando' ? 0 : 1) || b.startedAt - a.startedAt) : [];
+  const agents = cur ? Object.values(cur.agents).sort((a, b) => !!waitingFor(cur, b.id) - !!waitingFor(cur, a.id) || (a.status === 'trabajando' ? 0 : 1) - (b.status === 'trabajando' ? 0 : 1) || b.startedAt - a.startedAt) : [];
   applyFolds(cur ? cur.id : null, agents.length);
   const rails = railHtml(cur, agents);
   setHtml($('#leftRail'), rails.left);
@@ -687,25 +863,26 @@ function renderPanels() {
 
   if (!cur) { setHtml($('#agents'), '<div class="empty">Sin sesiones todavía.</div>'); setHtml($('#tasks'), ''); setHtml($('#log'), ''); return; }
 
-  const irisS = st(cur.iris.status);
-  setHtml($('#agents'),
-    `<div class="agent boss">${avatar('Iris', true)}<div><div class="n">Iris</div><div class="s"><span class="sd" style="background:${irisS.c}"></span>${esc(irisS.t)}${cur.iris.lastTool ? ` · ${esc(cur.iris.lastTool)}` : ''}</div><div class="t">${esc(roleOf('Iris') || 'Coordinadora')} · ${esc(cur.project)}${cur.board ? '' : ` · ${esc(providerOf(cur.provider).short)}`}</div></div></div>` +
-    agents.map(a => { const s = st(a.status); return `<div class="agent ${a.status !== 'trabajando' ? 'done' : ''}">${avatar(a.name)}<div><div class="n">${esc(a.name)}</div><div class="s"><span class="sd" style="background:${s.c}"></span>${esc(s.t)}${a.status === 'trabajando' && a.lastTool ? ` · ${esc(a.lastTool)}` : ''}</div><div class="t" title="${esc(a.type)}">${roleOf(a.name) ? `${esc(roleOf(a.name))} · ` : ''}${esc(a.type)}</div></div></div>`; }).join(''));
+  const irisS = st(statusOf(cur, IRIS)), row = id => `role="button" tabindex="0" data-agent="${esc(id)}"`;
+  setRows($('#agents'),
+    `<div class="agent boss ${waitingFor(cur, IRIS) ? 'ask' : ''}" ${row(IRIS)}>${avatar('Iris', true)}<div><div class="n">Iris</div><div class="s"><span class="sd" style="background:${irisS.c}"></span>${esc(irisS.t)}${cur.iris.lastTool && !waitingFor(cur, IRIS) ? ` · ${esc(cur.iris.lastTool)}` : ''}</div><div class="t">${esc(roleOf('Iris') || 'Coordinadora')} · ${esc(cur.project)}${cur.board ? '' : ` · ${esc(providerOf(cur.provider).short)}`}</div></div></div>` +
+    agents.map(a => { const s = st(statusOf(cur, a.id)); return `<div class="agent ${a.status !== 'trabajando' ? 'done' : ''} ${waitingFor(cur, a.id) ? 'ask' : ''}" ${row(a.id)}>${avatar(a.name)}<div><div class="n">${esc(a.name)}</div><div class="s"><span class="sd" style="background:${s.c}"></span>${esc(s.t)}${a.status === 'trabajando' && a.lastTool && !waitingFor(cur, a.id) ? ` · ${esc(a.lastTool)}` : ''}</div><div class="t" title="${esc(a.type)}">${roleOf(a.name) ? `${esc(roleOf(a.name))} · ` : ''}${esc(a.type)}</div></div></div>`; }).join(''));
 
-  if (inGeneral()) return; // a la derecha está el tablón (board.js)
+  if (inGeneral()) { markPicked(); return; } // a la derecha está el tablón (board.js)
   const { done, total, pct } = turnProgress(cur);
   let html = cur.iris.task ? `<div class="prompt"><small>TAREA ACTUAL</small>${esc(cur.iris.task)}</div>` : '';
   if (total) html += `<div class="turnbar">Progreso del reparto: ${done}/${total}<div class="bar"><b style="width:${pct}%"></b></div></div>`;
   html += agents.map(a => {
     const running = a.status === 'trabajando';
     const time = running ? `<span data-since="${Number(a.startedAt)}"></span>` : (a.endedAt ? `${Math.round((a.endedAt - a.startedAt) / 1000)}s` : '');
-    return `<div class="task" title="${esc(a.prompt)}"><div class="h"><span>${esc(a.description)}</span><span style="color:${st(a.status).c}">${running ? '⏳' : a.status === 'fallido' ? '✕' : '✓'} ${time}</span></div><div class="who">${esc(a.name)} · ${esc(a.type)}${a.tools ? ` · ${a.tools} acciones` : ''}</div><div class="bar ${running ? 'run' : ''} ${a.status === 'fallido' ? 'fail' : ''}"><b style="width:100%"></b></div></div>`;
+    return `<div class="task ${waitingFor(cur, a.id) ? 'ask' : ''}" ${row(a.id)} title="${esc(a.prompt)}"><div class="h"><span>${esc(a.description)}</span><span style="color:${st(a.status).c}">${running ? '⏳' : a.status === 'fallido' ? '✕' : '✓'} ${time}</span></div><div class="who">${esc(a.name)} · ${esc(a.type)}${a.tools ? ` · ${a.tools} acciones` : ''}</div><div class="bar ${running ? 'run' : ''} ${a.status === 'fallido' ? 'fail' : ''}"><b style="width:100%"></b></div></div>`;
   }).join('');
   if (!agents.length) html += `<div class="empty">${cur.iris.status === 'esperando' ? 'Sin tareas delegadas. Iris está libre.' : 'Iris trabaja sola en esta tarea (no ha hecho falta repartir).'}</div>`;
-  setHtml($('#tasks'), html);
+  setRows($('#tasks'), html);
   // el tiempo en marcha cambia cada segundo: se escribe aparte para no rehacer el panel
   for (const el of $('#tasks').querySelectorAll('[data-since]')) el.textContent = ago(Number(el.dataset.since));
   setHtml($('#log'), cur.log.slice(-10).reverse().map(l => `<div><span>${hhmm(l.at)}</span>${esc(l.text)}</div>`).join(''));
+  markPicked();
 }
 
 // ---------------------------------------------------------------- captura (📷)
@@ -757,16 +934,20 @@ function refresh() {
     for (const [, e] of ents) dropEntity(e);
     ents.clear(); // los puestos los limpia syncEntities
     lastRoomId = cur && cur.id;
+    closeCard({ focus: false });
+    if (!inCity() && !tween) Object.assign(cams.office, { targetX: 0, targetY: 0, targetZ: 0 }); // en otra sala no hay nada enfocado
+    placeCamera();
   }
   syncEntities(cur);
   board.update(boardData(cur));
   showGeneral(inGeneral());
   renderPanels();
+  renderCard();
   showProject(currentProject(), key => (projects.find(p => p.key === key) || { name: key }).name);
   refreshCity();
   markShadows(); wake();
 }
-setInterval(renderPanels, 1000);
+setInterval(() => { renderPanels(); renderCard(); }, 1000);
 setInterval(applyDaylight, DAYLIGHT_MS);
 
 // ---------------------------------------------------------------- conexión con la aplicación
@@ -819,6 +1000,7 @@ function tick(now) {
   const delta = clock.getDelta(), t = clock.elapsedTime;
   const dt = Math.min(delta, 0.05); // al caminar no se dan saltos
   const spin = Math.min(delta, 0.6); // en reposo hay un fotograma cada 0,5 s
+  if (tween) stepTween(now);
   if (inCity()) { tickCity(now, dt); return; }
   pulseBeacons(t);
   const cur = currentRoom(), irisSt = cur ? cur.iris.status : 'fuera';
@@ -835,6 +1017,7 @@ function tick(now) {
   if (iu.star) iu.star.rotation.y += spin * 2;
   irisRing.material.opacity = 0.55 + Math.sin(t * 3) * 0.25;
   placeLabel(irisLabel, iris, 2.55);
+  placeLabel(cta, ctaAt, 0);
 
   for (const [, e] of ents) {
     const p = e.person, u = p.userData, desk = DESKS[e.desk], a = e.agent || {};
@@ -875,8 +1058,6 @@ function stepWalk(e, dt, t) {
   e.walk = null; w.onEnd();
 }
 function tickCity(now, dt) {
-  if (tween) stepTween(now);
-  if (!inCity()) return; // acaba de entrar en una planta
   if (floorsBusy && !calm.matches) { driven += dt; city.drive(driven); }
   city.look(cams.city.theta);
   placeCityLabels();

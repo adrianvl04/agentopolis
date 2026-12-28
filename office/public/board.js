@@ -1,5 +1,6 @@
 // Las tareas de la ventana «General», que los agentes hacen solos. Todo texto se pinta con textContent, nunca como HTML.
 import { on, openLink, pickQueueFolder, send } from './bridge.js';
+import { button, h } from './dom.js';
 
 const $ = s => document.querySelector(s);
 const settings = $('#boardSettings'), list = $('#boardList');
@@ -20,13 +21,6 @@ let projects = [];
 const cards = new Map(); // tarea -> { el, sign }
 const drafts = new Map(); // tarea -> respuesta a medio escribir
 
-/** Crea un elemento. children admite textos, elementos y huecos (null). */
-function h(tag, props = {}, ...children) {
-  const el = Object.assign(document.createElement(tag), props);
-  el.append(...children.filter(c => c !== null && c !== undefined && c !== ''));
-  return el;
-}
-const button = (text, onclick, main = false) => h('button', { type: 'button', className: main ? 'btn main' : 'btn', textContent: text, onclick });
 /** Pide un segundo clic antes de borrar algo. */
 function confirmButton(text, sure, action) {
   const b = button(text, () => {

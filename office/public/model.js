@@ -32,15 +32,28 @@ export function turnProgress(room) {
   return { agents, done, total: agents.length, pct };
 }
 
+// ---------------------------------------------------------------- quién espera al usuario
+export const IRIS = 'iris';
+/** La petición pendiente de alguien, o undefined. Las de un agente sin puesto las lleva Iris, que es quien se ve. */
+export const waitingFor = (room, id) => (room.waiting || []).find(w => (id === IRIS ? w.who === IRIS || !Object.hasOwn(room.agents, w.who) : w.who === id));
+/** Estado que se enseña: 'permiso' o 'respuesta' si espera al usuario; si no, el suyo. */
+export function statusOf(room, id) {
+  const w = waitingFor(room, id);
+  return w ? w.kind : id === IRIS ? room.iris.status : room.agents[id].status;
+}
+/** Agentes del equipo que tiene esa isla. */
+export const zoneAgents = (room, pod) => Object.values(room.agents).filter(a => Math.floor(a.desk / DESKS_PER_POD) === pod);
+const DESKS_PER_POD = 3;
+
 const IRIS_IDLE = new Set(['esperando', 'fuera']);
-/** Quién trabaja en estas salas y si algo ha fallado en su turno actual. */
+/** Quién trabaja en estas salas, si algo ha fallado en su turno actual y cuántos esperan al usuario. */
 export function floorStatus(rooms) {
   const people = rooms.flatMap(r => [
     ...(IRIS_IDLE.has(r.iris.status) ? [] : ['Iris']),
     ...Object.values(r.agents).filter(a => a.status === 'trabajando').map(a => a.name)
   ]);
   const failed = rooms.some(r => Object.values(r.agents).some(a => a.status === 'fallido' && a.turn === r.turn));
-  return { people, failed };
+  return { people, failed, waiting: rooms.reduce((n, r) => n + (r.waiting || []).length, 0) };
 }
 
 export const MAX_FLOORS = 10;
@@ -49,7 +62,7 @@ const roomsOnFloor = (p, rooms) => [...new Set([...p.live, ...p.rooms.slice(0, 1
 /**
  * Plantas del edificio, de abajo arriba: los proyectos en el orden en que llegan (alfabético) y General en el ático.
  * Si no caben todos, tienen preferencia los que están en marcha y luego los más recientes.
- * @returns {{ floors: Array<{ key: string, name: string, people: string[], failed: boolean }>, hidden: number }}
+ * @returns {{ floors: Array<{ key: string, name: string, people: string[], failed: boolean, waiting: number }>, hidden: number }}
  */
 export function floorsOf(projects, rooms, max = MAX_FLOORS) {
   const chosen = new Set([...projects]

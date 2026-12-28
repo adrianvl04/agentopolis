@@ -31,15 +31,15 @@ test('el progreso solo cuenta los encargos del turno actual', async () => {
 
 test('una planta sabe quién trabaja y si algo ha fallado en este turno', async () => {
   const { floorStatus } = await load();
-  assert.deepEqual(floorStatus([room('repartiendo', [agent('Leo', 'trabajando'), agent('Mia', 'terminado')])]), { people: ['Iris', 'Leo'], failed: false });
-  assert.deepEqual(floorStatus([room('esperando', [agent('Leo', 'fallido')])]), { people: [], failed: true });
+  assert.deepEqual(floorStatus([room('repartiendo', [agent('Leo', 'trabajando'), agent('Mia', 'terminado')])]), { people: ['Iris', 'Leo'], failed: false, waiting: 0 });
+  assert.deepEqual(floorStatus([room('esperando', [agent('Leo', 'fallido')])]), { people: [], failed: true, waiting: 0 });
   assert.equal(floorStatus([room('esperando', [agent('Leo', 'fallido', 1)], 2)]).failed, false, 'un fallo de un turno anterior ya no cuenta');
-  assert.deepEqual(floorStatus([]), { people: [], failed: false });
+  assert.deepEqual(floorStatus([]), { people: [], failed: false, waiting: 0 });
 });
 
 test('General está siempre en el ático, también sin proyectos', async () => {
   const { floorsOf } = await load();
-  assert.deepEqual(floorsOf([], {}), { floors: [{ key: 'general', name: 'General', people: [], failed: false }], hidden: 0 });
+  assert.deepEqual(floorsOf([], {}), { floors: [{ key: 'general', name: 'General', people: [], failed: false, waiting: 0 }], hidden: 0 });
   const { floors } = floorsOf([project('a', 1, ['s1']), project('b', 2, ['borrada'])], { s1: room('pensando'), general: room('esperando') });
   assert.deepEqual(floors.map(f => f.key), ['a', 'b', 'general']);
   assert.deepEqual(floors.map(f => f.people.length), [1, 0, 0]);
@@ -90,4 +90,21 @@ test('los recorridos empiezan junto a Iris, acaban en su sitio y no cruzan las m
     assert.deepEqual(route.at(-1), end);
     for (let i = 1; i < route.length; i++) assert.ok(!hits(route[i - 1], route[i]), `${JSON.stringify(route)} tramo ${i}`);
   }
+});
+
+test('quien espera al usuario se ve por encima de su estado, y lo que no tiene puesto lo lleva Iris', async () => {
+  const { statusOf, floorStatus, waitingFor, IRIS } = await load();
+  const r = { ...room('repartiendo', [agent('Leo', 'trabajando'), agent('Mia', 'trabajando')]), waiting: [{ who: 'a0', tool: 'Bash', kind: 'permiso' }] };
+  assert.deepEqual([statusOf(r, 'a0'), statusOf(r, 'a1'), statusOf(r, IRIS)], ['permiso', 'trabajando', 'repartiendo']);
+  assert.equal(floorStatus([r]).waiting, 1);
+  const lost = { ...r, waiting: [{ who: 'desconocido', tool: 'Edit', kind: 'respuesta' }] };
+  assert.equal(statusOf(lost, IRIS), 'respuesta');
+  assert.equal(waitingFor(room('esperando'), IRIS), undefined, 'salas de una versión anterior');
+});
+
+test('la ficha de un equipo solo lleva a los agentes de su isla', async () => {
+  const { zoneAgents } = await load();
+  const r = room('repartiendo', [{ ...agent('Leo', 'trabajando'), desk: 6 }, { ...agent('Mia', 'trabajando'), desk: 5 }, { ...agent('Max', 'terminado'), desk: 8 }]);
+  assert.deepEqual(zoneAgents(r, 2).map(a => a.name), ['Leo', 'Max']);
+  assert.deepEqual(zoneAgents(r, 0), []);
 });
