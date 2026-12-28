@@ -2,10 +2,13 @@
 
 **Oficina virtual 3D en directo para Claude Code, Codex (ChatGPT) y Gemini CLI.** La sesión principal, **Iris**, reparte el trabajo entre subagentes, y tú ves quién está trabajando en qué, en tiempo real. Es una aplicación de Windows, y desde ella también puedes usar esos CLI.
 
-![Agentopolis](docs/captura.png)
+![La ciudad, con una planta por proyecto](docs/captura.png)
+
+![Una planta por dentro](docs/planta.png)
 
 - 🧑‍💼 **Iris coordina**: delega en subagentes en paralelo solo cuando compensa. Lo trivial lo hace ella.
-- 🪑 **Cada agente tiene su puesto**: va desde la mesa de Iris hasta su mesa, se sienta y teclea mientras trabaja.
+- 🏙️ **Una ciudad con tu edificio**: cada proyecto es una planta y General es el ático. Las ventanas encendidas indican quién trabaja, y una luz roja, que algo ha fallado. Con un clic entras.
+- 🪑 **Cada agente tiene su puesto**: su pantalla y su etiqueta dicen si lee, busca, edita, ejecuta o consulta la web. Al terminar, lleva el resultado a Iris y se va al café. Si falla, se enciende una baliza roja en su mesa.
 - 📋 **Panel en directo**: *Agentes activos*, *Tareas en curso* con progreso, y registro de actividad.
 - 🗂️ **Una pestaña por proyecto**: todas las conversaciones de una carpeta van juntas. Cambias de proyecto con un clic.
 - ⌨️ **Tu CLI completo dentro**: una terminal integrada con Claude Code, Codex o Gemini, con sus modos, modelos, `/resume`, permisos y planes.
@@ -103,6 +106,16 @@ Tus proyectos, tareas y ajustes se conservan. Si no tienes la carpeta, clónala 
 - No abras la misma conversación en el IDE y en la oficina a la vez.
 - Al cerrar la ventana se cierra todo. Las conversaciones siguen disponibles en **Retomar otra**.
 - Si algo falla, mira `~/.claude/agentopolis/app.log`.
+
+### La ciudad
+
+Pulsa 🏙️ en la cabecera para salir a la ciudad y otra vez para volver. Entras en un proyecto con un clic en su planta, en su rótulo o en su pestaña. Mientras miras la ciudad, las conversaciones siguen en marcha.
+
+- El edificio enseña hasta 10 proyectos: primero los que tienen actividad y después los más recientes. El resto sigue en las pestañas.
+- Los coches solo circulan cuando alguien trabaja.
+- La luz cambia con la hora de tu PC, en la ciudad y dentro de la oficina.
+- La pizarra de cada planta muestra la tarea actual y los encargos del turno.
+- Si Windows tiene desactivadas las animaciones, no hay paseos ni acercamientos.
 
 ## General: agentes que trabajan solos
 
