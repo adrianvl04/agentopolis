@@ -113,10 +113,10 @@ Tus proyectos, tareas y ajustes se conservan. Si no tienes la carpeta, clónala 
 
 Pulsa **＋ Nueva tarea** en la cabecera, o haz clic en Iris o en la mesa central. La ventana te dice adónde va el encargo:
 
-- **En un proyecto**, se escribe en su terminal. Si no hay ninguna abierta, la oficina abre una. Si Iris está trabajando, tu mensaje queda en cola en el CLI.
+- **En un proyecto**, se escribe en su terminal. Si no hay ninguna abierta, la oficina abre una. Si Iris está trabajando, tu tarea queda en cola y se envía sola cuando termina.
 - **En General**, se lo pasa a Iris para que lo apunte. Los agentes no empiezan hasta que pulsas **Iniciar**.
 
-La oficina no escribe en la terminal si el CLI espera un permiso o una respuesta, ni si tienes algo a medio escribir. En esos casos, o si el CLI tarda más de 20 segundos en avisar de que está listo, el texto se queda en una franja sobre la terminal, con **Enviar ahora** y **Descartar**.
+La oficina solo envía por ti cuando la conversación está en reposo. Si el CLI espera un permiso o una respuesta, si tienes algo a medio escribir o si tarda más de 20 segundos en avisar de que está listo, el texto se queda en una franja sobre la terminal. Desde ahí puedes pegarlo y pulsar tú Intro, o descartarlo.
 
 ### Fichas, permisos y cámara
 

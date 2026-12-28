@@ -112,22 +112,29 @@ function open(mode) {
 
 // ---------------------------------------------------------------- tareas escritas en la oficina
 const held = new Map(); // clave de proyecto -> { text, reason }: tareas que no se han podido enviar
+const queued = new Map(); // clave -> texto que la aplicación enviará cuando Iris termine
 const strip = $('#taskHeld');
 const HELD = { // motivo -> [explicación, botón, insistir]
   permiso: ['No se ha enviado: el agente espera tu permiso o tu respuesta. Contesta en la terminal y vuelve a intentarlo.', 'Volver a intentarlo', false],
-  borrador: ['No se ha enviado: hay texto a medio escribir en la terminal. Envíalo o bórralo antes.', 'Enviar igualmente', true],
-  'sin-aviso': ['No sé si la conversación está lista. Cuando veas el cuadro para escribir en la terminal, pulsa Enviar ahora.', 'Enviar ahora', true],
+  borrador: ['No se ha enviado: hay texto a medio escribir en la terminal. Envíalo o bórralo antes, o pégala detrás.', 'Pegar', true],
+  'sin-aviso': ['No sé si la conversación está lista. Cuando veas el cuadro para escribir en la terminal, pulsa Pegar.', 'Pegar', true],
+  'en-cola': ['En cola: se enviará sola cuando Iris termine lo que está haciendo.', 'Pegar ya', true],
+  'sin-cuadro': ['La terminal no está ahora en su cuadro para escribir. Mira qué está preguntando.', 'Volver a intentarlo', false],
   abriendo: ['Hay otra tarea esperando a que se abra esta conversación.', 'Volver a intentarlo', false],
   cerrada: ['La conversación se ha cerrado antes de enviarla.', 'Volver a intentarlo', false],
   'sin-abrir': ['No se ha podido abrir la conversación.', 'Volver a intentarlo', false],
-  pegado: ['Ha llegado un permiso justo al enviar tu tarea. Contéstalo y mira si el texto sigue escrito en la terminal.', null, false]
+  pegado: ['Ha empezado otra cosa justo al enviar tu tarea. Atiende lo que haya en la terminal y mira si el texto sigue escrito en la terminal.', null, false]
 };
 function renderHeld() {
-  const task = project && held.get(project.key);
+  const waits = project && !held.has(project.key) && queued.get(project.key);
+  const task = waits ? { text: waits, reason: 'en-cola' } : project && held.get(project.key);
   strip.hidden = !task;
   if (!task) { strip.replaceChildren(); return; }
   const [why, label, force] = HELD[task.reason] || HELD['sin-aviso'], key = project.key;
-  const drop = () => { held.delete(key); renderHeld(); };
+  const drop = () => {
+    if (waits) { queued.delete(key); send('term:task:cancel', { key }); } else held.delete(key);
+    renderHeld();
+  };
   strip.replaceChildren(h('div', {}, h('p', { textContent: why }), task.text ? h('q', { textContent: task.text }) : null),
     label ? button(label, () => { drop(); sendTask(task.text, force); }, true) : null, button(label ? 'Descartar' : 'Entendido', drop));
 }
@@ -139,13 +146,25 @@ export function sendTask(text, force = false) {
   render();
 }
 on('term:task:held', m => {
-  const before = held.get(m.key);
-  held.set(m.key, { text: [before && before.text, m.text].filter(Boolean).join('\n\n'), reason: m.reason });
+  if (m.reason === 'en-cola') queued.set(m.key, m.text);
+  else {
+    const before = held.get(m.key);
+    queued.delete(m.key);
+    held.set(m.key, { text: [before && before.text, m.text].filter(Boolean).join('\n\n'), reason: m.reason });
+  }
   if (opening === m.key && m.reason === 'sin-abrir') opening = null;
   if (project && project.key === m.key) unfold();
   render();
 });
-on('term:task:sent', m => { if (project && project.key === m.key) say(''); });
+on('term:task:sent', m => {
+  queued.delete(m.key);
+  if (project && project.key === m.key) { say(''); renderHeld(); }
+});
+on('term:task:pasted', m => {
+  if (!project || project.key !== m.key) return;
+  say('Tu tarea está escrita en la terminal. Revísala y pulsa Intro para enviarla.');
+  if (current()) current().term.focus();
+});
 
 function runCommand(text) {
   const key = project.key;

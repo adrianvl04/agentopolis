@@ -14,6 +14,7 @@ const MAX_EARLY = 20;
 const ASKING_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode']);
 // los hooks son procesos sueltos: el PreToolUse de lo que pide permiso puede llegar un poco después de la petición
 const LATE_TOOL_MS = 2000;
+const MAX_WAITING = 20;
 const IRIS = 'iris';
 
 // aviso interno de que ha terminado un subagente o un proceso en segundo plano: no lo escribe el usuario
@@ -157,7 +158,7 @@ function createState({ saved, getTeams, getAgentConfig }) {
   // ---------- a quién tiene que contestar el usuario ----------
   const whoIs = (ev, sub) => (sub ? sub.id : ev.agent_id || IRIS); // un agente sin puesto también cuenta
   function wait(room, who, tool, kind) {
-    room.waiting = [...room.waiting.filter(w => w.who !== who), { who, tool: clip(tool, 60), kind, at: Date.now() }];
+    room.waiting = [...room.waiting.filter(w => w.who !== who), { who, tool: clip(tool, 60), kind, at: Date.now() }].slice(-MAX_WAITING);
   }
   const stopWaiting = (room, who) => { room.waiting = room.waiting.filter(w => w.who !== who); };
   /** Ese agente ha seguido: ya no espera, salvo que sea el aviso atrasado de lo mismo que pide permiso. */
@@ -220,8 +221,8 @@ function createState({ saved, getTeams, getAgentConfig }) {
         break;
 
       case 'UserPromptSubmit':
-        stopWaiting(room, IRIS);
-        if (isTaskNotification(ev.prompt)) { room.iris.status = 'revisando'; break; }
+        if (isTaskNotification(ev.prompt)) { room.iris.status = 'revisando'; break; } // no lo ha escrito el usuario
+        room.waiting = []; // con una petición en pantalla no se puede escribir: si quedaba alguna, se canceló
         room.turn += 1;
         room.iris.status = 'pensando';
         room.iris.result = '';
@@ -312,6 +313,8 @@ function createState({ saved, getTeams, getAgentConfig }) {
         break;
 
       case 'Stop': {
+        // Iris no acaba el turno con un agente a medias, salvo que vaya en segundo plano: si queda alguno, se interrumpió
+        if (!room.board) for (const a of Object.values(room.agents)) if (!a.background) finishAgent(room, a, true);
         const working = Object.values(room.agents).some(x => x.status === 'trabajando');
         room.iris.status = working ? 'repartiendo' : 'esperando';
         room.iris.lastTool = '';

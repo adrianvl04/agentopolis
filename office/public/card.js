@@ -2,7 +2,7 @@
 import { button, h } from './dom.js';
 
 const box = document.querySelector('#card');
-let shown = '', opener = null, onClose = () => {};
+let shown = '', opener = null, openerAgent = '', onClose = () => {};
 
 const section = (title, ...body) => h('section', {}, h('h3', { textContent: title }), ...body);
 const text = (content, className = '') => h('p', { className, textContent: content });
@@ -12,6 +12,7 @@ function person({ id, name, status, task }, open) {
   const b = h('button', { type: 'button', className: 'row-agent', onclick: () => open(id) },
     h('i', { className: 'sd' }), h('b', { textContent: name }), h('span', { textContent: status.t }), task ? h('small', { textContent: task }) : null);
   b.querySelector('.sd').style.background = status.c;
+  b.dataset.id = id;
   return b;
 }
 
@@ -26,6 +27,7 @@ export function showCard(data, act) {
   const { meta, ...fixed } = data, sign = JSON.stringify(fixed);
   if (sign !== shown) {
     const same = shown && JSON.parse(shown).key === data.key, scroll = box.scrollTop, inside = same && box.contains(document.activeElement);
+    const at = inside ? document.activeElement.textContent : '', atId = inside ? document.activeElement.dataset.id : '', read = (box.querySelector('.result') || {}).scrollTop || 0;
     shown = sign;
     const face = h('span', { className: 'face', textContent: data.title[0] || '?' });
     if (data.color) face.style.background = data.color;
@@ -42,8 +44,9 @@ export function showCard(data, act) {
         data.result ? section(data.resultTitle, text(data.result, 'result')) : null,
         data.empty ? text(data.empty, 'empty') : null,
         data.newTask ? button('＋ Nueva tarea', act.newTask, true) : null].filter(Boolean));
-    if (inside) box.querySelector('#cardClose').focus();
+    if (inside) ([...box.querySelectorAll('button')].find(b => (atId ? b.dataset.id === atId : b.textContent === at)) || box.querySelector('#cardClose')).focus();
     box.scrollTop = same ? scroll : 0;
+    if (same && data.result) box.querySelector('.result').scrollTop = read;
   }
   const slot = box.querySelector('.meta');
   if (slot) slot.textContent = meta ? ` · ${meta}` : '';
@@ -52,7 +55,7 @@ export function showCard(data, act) {
 
 /** Al abrirla por primera vez: recuerda desde dónde para devolver el foco, y qué hacer al cerrar. */
 export function openCard(from, closed) {
-  if (box.hidden) opener = from;
+  if (box.hidden) { opener = from; openerAgent = (from && from.dataset.agent) || ''; }
   onClose = closed;
 }
 export const focusCard = () => box.querySelector('#cardClose').focus();
@@ -60,7 +63,9 @@ export function closeCard({ focus = true } = {}) {
   if (box.hidden) return;
   const inside = box.contains(document.activeElement);
   box.hidden = true; shown = '';
-  if (focus && inside && opener && opener.isConnected) opener.focus();
+  // las tarjetas de los paneles se vuelven a crear: se busca la que hay ahora de ese agente
+  const back = opener && !opener.isConnected && openerAgent ? document.querySelector(`[data-agent="${CSS.escape(openerAgent)}"]`) : opener;
+  if (focus && inside && back && back.isConnected) back.focus();
   opener = null;
   onClose();
 }

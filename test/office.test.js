@@ -111,6 +111,8 @@ test('detecta texto escrito sin enviar', () => {
   assert.equal(nextDraft(true, 'fin\r'), false);
   assert.equal(nextDraft(true, '\x1b\r'), true); // Mayús+Intro
   assert.equal(nextDraft(false, '\x1b[Z'), false);
+  assert.equal(nextDraft(false, '\x1b[A'), true); // recupera un mensaje anterior
+  assert.equal(nextDraft(true, '\r', '\\'), true); // «\» e Intro: salto de línea
   assert.equal(nextDraft(false, '\x1b[200~pegado\x1b[201~'), true);
 });
 
@@ -128,13 +130,14 @@ test('solo está en reposo si no hay nada en marcha', () => {
 function fakeTerminals() {
   const sent = [], spawned = [], rooms = {}, answers = [];
   const spawn = (exe, args, opts) => {
-    const p = { args, opts, killed: false, typed: [], onData() {}, onExit() {}, write(d) { p.typed.push(d); }, resize() {}, kill() { p.killed = true; } };
+    const p = { args, opts, killed: false, typed: [], onData(cb) { p.data = cb; }, onExit() {}, write(d) { p.typed.push(d); }, resize() {}, kill() { p.killed = true; } };
     spawned.push(p);
     return p;
   };
-  const t = createTerminals({ spawn, binaryFor: () => 'claude', env: {}, emit: m => sent.push(m), getRoom: id => rooms[id], onChange() {}, onAnswer: id => answers.push(id) });
+  const t = createTerminals({ spawn, binaryFor: () => 'claude', env: {}, emit: m => sent.push(m), getRoom: id => rooms[id], roomsOf: id => Object.values(rooms).filter(r => r.term === id), onChange() {}, onAnswer: id => answers.push(id) });
   const open = (key, mode) => t.open({ key, cwd: os.tmpdir(), mode });
   const link = (i, session_id, status, hooks = ['SessionStart', 'UserPromptSubmit']) => {
+    spawned[i].data('\x1b[?2004h'); // el cuadro de texto distingue lo pegado
     rooms[session_id] = { iris: { status }, agents: {} };
     for (const hook_event_name of hooks) t.onEvent({ hook_event_name, session_id, term: spawned[i].opts.env.AGENTOPOLIS_TERM });
   };
@@ -360,7 +363,7 @@ test('un permiso de Iris se ve hasta que sigue, y el aviso atrasado de la misma 
 
 test('el permiso de un agente es suyo: no lo borra lo que hagan los demás', () => {
   const s = newState();
-  s.apply(ev('PreToolUse', agentCall));
+  s.apply(ev('PreToolUse', { ...agentCall, tool_input: { ...agentCall.tool_input, run_in_background: true } }));
   const room = s.apply(ev('PermissionRequest', { tool_name: 'Edit', agent_id: 'ag1' })); // antes de saber cuál es su puesto
   assert.deepEqual(asks(room), [['ag1', 'Edit', 'permiso']]);
   s.apply(ev('SubagentStart', { agent_id: 'ag1', agent_type: 'code-reviewer' }));
@@ -373,6 +376,27 @@ test('el permiso de un agente es suyo: no lo borra lo que hagan los demás', () 
   assert.deepEqual(asks(room), [['t1', 'Edit', 'permiso']]);
   s.apply(ev('SubagentStop', { agent_id: 'ag1' }));
   assert.equal(room.waiting.length, 0);
+});
+
+test('si se interrumpe a un agente que pedía permiso, no se queda esperando para siempre', () => {
+  const s = newState(), room = s.apply(ev('PreToolUse', agentCall));
+  s.apply(ev('SubagentStart', { agent_id: 'ag1', agent_type: 'code-reviewer' }));
+  s.apply(ev('PermissionRequest', { tool_name: 'Bash', agent_id: 'ag1' }));
+  s.apply(ev('UserPromptSubmit', { prompt: '<task-notification>otro ha acabado' }));
+  assert.equal(room.waiting.length, 1, 'ese aviso no lo escribe el usuario');
+  s.apply(ev('UserPromptSubmit', { prompt: 'sigue' }));
+  assert.equal(room.waiting.length, 0);
+  s.apply(ev('Stop'));
+  assert.deepEqual([room.agents.t1.status, room.iris.status], ['terminado', 'esperando']);
+});
+
+test('una avalancha de avisos no infla el estado', () => {
+  const s = newState();
+  for (let i = 0; i < 50; i++) s.apply(ev('PermissionRequest', { tool_name: 'Bash', agent_id: `x${i}` }));
+  assert.equal(s.state.rooms.s1.waiting.length, 20);
+  const line = extra => JSON.stringify({ hook_event_name: 'PermissionRequest', session_id: 's1', ...extra });
+  assert.equal(parseEvent(line({ agent_id: 'x'.repeat(500) })), null);
+  assert.equal(parseEvent(line({ tool_name: 'x'.repeat(9999) })).tool_name.length, 4000);
 });
 
 test('una pregunta espera respuesta hasta que se contesta', () => {
@@ -452,7 +476,7 @@ test('sin conversación abierta se abre una, y la tarea espera a que el CLI est�
   assert.deepEqual(heldBy(f), []);
 });
 
-test('si el CLI no avisa, la tarea vuelve a la página y solo sale si el usuario lo pide', t => {
+test('si el CLI no avisa, la tarea vuelve a la página; a mano se pega, pero el Intro es del usuario', t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1e12 });
   const f = fakeTerminals();
   f.task('a', 'hola');
@@ -460,10 +484,15 @@ test('si el CLI no avisa, la tarea vuelve a la página y solo sale si el usuario
   assert.deepEqual(heldBy(f), [['hola', 'sin-aviso']]);
   f.task('a', 'hola');
   t.mock.timers.tick(TASK_ENTER_MS);
-  assert.deepEqual(f.spawned[0].typed, []);
+  f.task('a', 'hola', { force: true });
+  assert.deepEqual(f.spawned[0].typed, [], 'ni pegar, si no hay cuadro de texto');
+  assert.equal(heldBy(f).at(-1)[1], 'sin-cuadro');
+  f.spawned[0].data('\x1b[?20'); f.spawned[0].data('04h');
   f.task('a', 'hola', { force: true });
   t.mock.timers.tick(TASK_ENTER_MS);
-  assert.deepEqual(f.spawned[0].typed, [PASTED, '\r']);
+  assert.deepEqual(f.spawned[0].typed, [PASTED]);
+  assert.ok(f.sent.some(m => m.type === 'term:task:pasted'));
+  assert.ok(!f.sent.some(m => m.type === 'term:task:sent'));
 });
 
 test('con un permiso pendiente no se escribe nada, ni aunque se insista', t => {
@@ -488,6 +517,11 @@ test('con un permiso pendiente no se escribe nada, ni aunque se insista', t => {
   f.event(0, 'PreToolUse', { tool_name: 'Read' });
   f.task('a', 'hola');
   t.mock.timers.tick(TASK_ENTER_MS);
+  assert.deepEqual(f.spawned[0].typed, ['1'], 'sigue trabajando: puede pedir otro permiso');
+  assert.equal(heldBy(f).at(-1)[1], 'en-cola');
+  f.rooms[SID].iris.status = 'esperando';
+  f.event(0, 'Stop');
+  t.mock.timers.tick(TASK_READY_MS); t.mock.timers.tick(TASK_ENTER_MS);
   assert.deepEqual(f.spawned[0].typed, ['1', PASTED, '\r']);
 });
 
@@ -495,12 +529,53 @@ test('si el permiso llega justo al enviar, no se pulsa Intro', t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1e12 });
   const f = fakeTerminals();
   f.open('a');
-  f.link(0, SID, 'trabajando');
+  f.link(0, SID, 'esperando');
   f.task('a', 'hola');
   f.rooms[SID].waiting = [{ who: 'iris', tool: 'Bash', kind: 'permiso' }];
   t.mock.timers.tick(TASK_ENTER_MS);
   assert.deepEqual(f.spawned[0].typed, [PASTED]);
   assert.deepEqual(heldBy(f), [['', 'pegado']]);
+});
+
+test('en cola se juntan las tareas, se pueden descartar y no salen mientras quede un agente trabajando', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1e12 });
+  const f = fakeTerminals(), rest = () => { t.mock.timers.tick(TASK_READY_MS); t.mock.timers.tick(TASK_ENTER_MS); };
+  f.open('a');
+  f.link(0, SID, 'trabajando');
+  f.task('a', 'una'); f.task('a', 'dos');
+  assert.deepEqual(heldBy(f).at(-1), ['una\n\ndos', 'en-cola']);
+  assert.deepEqual(f.t.heldTasks(), [{ key: 'a', text: 'una\n\ndos', reason: 'en-cola' }]);
+  f.rooms[SID] = { iris: { status: 'repartiendo' }, agents: { x: { status: 'trabajando' } } };
+  f.event(0, 'Stop'); rest();
+  assert.deepEqual(f.spawned[0].typed, []);
+  f.t.cancelTask('a');
+  f.rooms[SID] = { iris: { status: 'esperando' }, agents: {} };
+  f.event(0, 'Stop'); rest();
+  assert.deepEqual(f.spawned[0].typed, []);
+});
+
+test('otro CLI abierto por el agente no se queda con la terminal ni tapa un permiso', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1e12 });
+  const f = fakeTerminals(), id = () => f.spawned[0].opts.env.AGENTOPOLIS_TERM;
+  f.open('a');
+  f.link(0, SID, 'trabajando');
+  f.rooms[SID].waiting = [{ who: 'iris', tool: 'Bash', kind: 'permiso' }];
+  f.link(0, 'dentro', 'esperando');
+  f.task('a', 'hola', { force: true });
+  assert.equal(heldBy(f).at(-1)[1], 'permiso');
+  // y al revés: el permiso es del de dentro
+  f.rooms[SID] = { iris: { status: 'esperando' }, agents: {} };
+  f.rooms.dentro = { term: id(), iris: { status: 'esperando' }, agents: {}, waiting: [{ who: 'iris', tool: 'Bash', kind: 'permiso' }] };
+  f.task('a', 'hola');
+  assert.equal(heldBy(f).at(-1)[1], 'permiso');
+  t.mock.timers.tick(TASK_ENTER_MS);
+  assert.deepEqual(f.spawned[0].typed, []);
+  // con /clear sí cambia de sesión
+  delete f.rooms.dentro;
+  f.rooms.nueva = { iris: { status: 'trabajando' }, agents: {} };
+  f.t.onEvent({ hook_event_name: 'SessionStart', source: 'clear', session_id: 'nueva', term: id() });
+  f.task('a', 'hola');
+  assert.equal(heldBy(f).at(-1)[1], 'en-cola');
 });
 
 test('no se mezcla con lo que se está escribiendo ni con un menú abierto con una orden', t => {

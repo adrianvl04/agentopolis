@@ -692,9 +692,9 @@ $('#cam').addEventListener('click', e => {
   const b = e.target.closest('[data-cam]'); if (!b || (tween && tween.enter)) return;
   if (b.dataset.cam === 'in') zoomBy(0.8);
   else if (b.dataset.cam === 'out') zoomBy(1.25);
-  else if (b.dataset.cam === 'focus') { if (inCity()) cams.city.zoomed = true; moveCamera(focusTarget()); }
+  else if (b.dataset.cam === 'focus') { if (inCity()) cams.city.zoomed = true; else closeUp = true; moveCamera(focusTarget()); }
   else if (inCity()) { cams.city.zoomed = false; moveCamera({ ...HOME.city, ...cityFrame() }); }
-  else moveCamera({ ...HOME.office });
+  else { closeUp = false; moveCamera({ ...HOME.office }); }
 });
 $('#city').addEventListener('click', () => setView(inCity() ? 'office' : 'city'));
 
@@ -712,6 +712,7 @@ function applyDaylight() {
 }
 
 // ---------------------------------------------------------------- la ficha y la tarea nueva
+let closeUp = false; // la cámara está enfocando a alguien de esta sala
 let picked = null; // lo que enseña la ficha: { kind: 'agent' | 'zone' | 'board', id }
 /** Abre lo que se ha pulsado. from: el elemento enfocado, si se ha hecho con el teclado. */
 function usePick(pick, from = null) {
@@ -773,6 +774,13 @@ function useRow(e) {
   usePick({ kind: 'agent', id: el.dataset.agent }, e.type === 'keydown' ? el : null);
 }
 for (const s of ['#agents', '#tasks']) for (const type of ['click', 'keydown']) $(s).addEventListener(type, useRow);
+
+// el equipo y la pizarra no tienen etiqueta propia: estos botones los abren con el teclado
+for (const [text, pick] of [['Resumen', { kind: 'board', id: 0 }], ...TEAMS.filter(t => pods[t.pod]).map(t => [t.label, { kind: 'zone', id: t.pod }])]) {
+  const b = Object.assign(document.createElement('button'), { type: 'button', className: 'btn main', textContent: text });
+  b.onclick = () => usePick(pick, b);
+  $('#jump').append(b);
+}
 
 function newTask() {
   const p = currentProject();
@@ -935,8 +943,12 @@ function refresh() {
     ents.clear(); // los puestos los limpia syncEntities
     lastRoomId = cur && cur.id;
     closeCard({ focus: false });
-    if (!inCity() && !tween) Object.assign(cams.office, { targetX: 0, targetY: 0, targetZ: 0 }); // en otra sala no hay nada enfocado
-    placeCamera();
+    if (!inCity() && !(tween && tween.enter)) { // en otra sala no hay nada enfocado
+      tween = null;
+      Object.assign(cams.office, { targetX: 0, targetY: 0, targetZ: 0, ...(closeUp ? { viewSize: HOME.office.viewSize } : {}) });
+    }
+    closeUp = false;
+    placeCamera(); resize();
   }
   syncEntities(cur);
   board.update(boardData(cur));

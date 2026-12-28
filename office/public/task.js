@@ -9,7 +9,7 @@ function explain() {
   if (dest.value === GENERAL) { note.textContent = 'Iris la apunta en la cola y los agentes la hacen solos en una copia. Si la cola está parada, pulsa Iniciar en el panel de tareas.'; return; }
   const p = ctx.projects.find(x => x.key === dest.value);
   note.textContent = !p ? '' : !p.term.open ? 'Se abrirá una conversación nueva en este proyecto y se enviará allí.'
-    : ctx.isBusy(p) ? 'Iris está trabajando: tu tarea quedará en cola en su conversación.' : 'Se enviará a la conversación abierta de este proyecto.';
+    : ctx.isBusy(p) ? 'Iris está trabajando: tu tarea quedará en cola y se enviará cuando termine.' : 'Se enviará a la conversación abierta de este proyecto.';
 }
 
 /**

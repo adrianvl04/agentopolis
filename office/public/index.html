@@ -218,11 +218,17 @@
   .row-agent:hover { border-color: var(--accent); }
   .row-agent span { color: var(--muted); font-size: 12px; }
   .row-agent small { grid-column: 2 / -1; }
+  /* lo que en la escena se abre con un clic, para el teclado: solo se ve al llegar con el tabulador */
+  #jump { position: fixed; top: 86px; left: calc(var(--left-w) + 2 * var(--gap)); z-index: 6; display: flex; gap: 5px; clip-path: inset(50%); }
+  #jump .btn { background: linear-gradient(var(--glass), var(--glass)), #0d1411; }
+  #jump:focus-within { clip-path: none; }
+  #jump:focus-within ~ #hint { visibility: hidden; }
+  body.city #jump { visibility: hidden; }
   #cam { position: fixed; z-index: 4; display: flex; gap: 5px; transform: translate(-100%, -100%); }
   #cam button { width: 34px; height: 32px; border-radius: 9px; border: 1px solid var(--line); background: var(--glass); color: var(--text); font-size: 16px; line-height: 1; cursor: pointer; display: grid; place-items: center; }
   #cam button:hover { background: var(--accent-soft); }
   #cam svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-  body.term-max #cam { visibility: hidden; }
+  body.term-max:not(.city) #cam { visibility: hidden; }
   #taskHeld { display: flex; align-items: center; gap: 8px; padding: 9px 12px; background: rgba(251,191,36,.14); border-bottom: 1px solid #fbbf24; font-size: 12.5px; flex: none; }
   #taskHeld > div { flex: 1; min-width: 0; }
   #taskHeld p { margin: 0; }
@@ -304,6 +310,7 @@
 </aside>
 
 <div id="welcome" class="glass"><b>La oficina está vacía</b><p>Pulsa «+ Proyecto» y elige una carpeta para hablar con Claude Code desde aquí. Lo que hagas en el IDE también aparecerá.</p></div>
+<nav id="jump" aria-label="Ver en la oficina"></nav>
 <div id="hint">Arrastra para girar · rueda para zoom · clic para ver qué hace cada uno</div>
 <div id="card" class="glass" role="dialog" aria-labelledby="cardTitle" hidden></div>
 <div id="cam" role="group" aria-label="Cámara">
