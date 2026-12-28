@@ -47,16 +47,20 @@ export function makeScreen(scene, x, z) {
 
 // ---------------------------------------------------------------- balizas y flexos
 const beaconMat = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#ff2020', emissiveIntensity: 1.6 });
-/** Baliza roja de un puesto: solo se ve cuando su agente ha fallado. */
+const alarmMat = new THREE.MeshBasicMaterial({ color: '#ff3030', transparent: true, opacity: 0.6, depthWrite: false });
+const alarmGeo = new THREE.RingGeometry(0.8, 1, 36);
+/** Aviso de un puesto cuyo agente ha fallado: luz sobre el monitor y anillo en el suelo, alrededor de la silla. */
 export function makeBeacon(scene, x, z) {
-  const g = new THREE.Group(); g.position.set(x, 1, z); g.visible = false;
-  const glow = new THREE.Mesh(new THREE.CircleGeometry(1.1, 28), new THREE.MeshBasicMaterial({ color: '#ff3030', transparent: true, opacity: 0.35, depthWrite: false }));
-  glow.rotation.x = -Math.PI / 2; glow.position.y = 0.012;
-  const lamp = new THREE.Mesh(new THREE.CapsuleGeometry(0.12, 0.14, 4, 12), beaconMat); lamp.position.y = 0.18;
+  const g = new THREE.Group(); g.position.set(x, 0, z); g.visible = false;
+  const glow = new THREE.Mesh(alarmGeo, alarmMat); glow.rotation.x = -Math.PI / 2; glow.position.set(0, 0.068, -0.55);
+  const lamp = new THREE.Mesh(new THREE.CapsuleGeometry(0.09, 0.08, 4, 12), beaconMat); lamp.position.set(0, 1.74, 0.7);
   g.add(glow, lamp); scene.add(g);
   return g;
 }
-export const pulseBeacons = t => { beaconMat.emissiveIntensity = 1.2 + Math.sin(t * 5) * 0.8; };
+export function pulseBeacons(t) {
+  const k = Math.sin(t * 5);
+  beaconMat.emissiveIntensity = 1.2 + k * 0.8; alarmMat.opacity = 0.55 + k * 0.3;
+}
 
 const LAMP_GLOW = '#ffd58a';
 /** Flexos de todos los puestos; se encienden con setNight(0..1). */

@@ -1,13 +1,14 @@
 // Oficina Virtual: escena isométrica 3D + paneles en directo.
 import * as THREE from './vendor/three.module.min.js';
 import { brandSign, teamZones, addAccessory, inkFor } from './decor.js';
-import { mat, box as addBox } from './mesh.js';
+import { mat, box as addBox, shared } from './mesh.js';
 import { ACTIVITIES, activityOf, turnProgress, floorsOf, lightAt, deskRoute, cafeRoute } from './model.js';
 import { makeScreen, makeBeacon, pulseBeacons, createLamps, createBoard, addCafe, addShelf, addPlant, CAFE_SPOTS } from './furniture.js';
 import { createCity } from './city.js';
+import { downloadSnapshot } from './snapshot.js';
 import { connected, loadConfig, on, pickFolder, send } from './bridge.js';
 import { showProject } from './terminal.js';
-import { freeRect, frustum, isFolded } from './viewport.js';
+import { freeRect, frustum, isFolded, stackLabels } from './viewport.js';
 import { openSetup } from './setup.js';
 import { providerOf } from './providers.js';
 import { setBoardProjects } from './board.js';
@@ -178,6 +179,7 @@ canvas.addEventListener('pointerup', e => {
 canvas.addEventListener('pointercancel', () => { drag = null; });
 canvas.addEventListener('pointerleave', () => hoverFloor(null));
 function zoom(e) {
+  if (tween) return; // está entrando en una planta
   const cam = cams[view];
   cam.viewSize = Math.min(inCity() ? 80 : 60, Math.max(12, cam.viewSize * (e.deltaY > 0 ? 1.1 : 0.9)));
   if (inCity()) cam.zoomed = true;
@@ -260,7 +262,7 @@ for (const [px, pz] of pods) {
     box(0.1, 0.9, 1.0, metalM, x + 1.0, 0.45, z + 0.35);
     box(0.9, 0.55, 0.06, monitorM, x, 1.38, z + 0.7);                         // monitor
     box(0.12, 0.25, 0.12, monitorM, x, 1.1, z + 0.7);
-    const screen = makeScreen(scene, x, z + 0.7), beacon = makeBeacon(scene, x, z + 0.35);
+    const screen = makeScreen(scene, x, z + 0.7), beacon = makeBeacon(scene, x, z);
     box(0.5, 0.03, 0.18, keyM, x, 1.02, z + 0.15);                            // teclado
     box(0.65, 0.1, 0.65, chairM, x, 0.55, z - 0.55);                          // silla
     box(0.65, 0.75, 0.1, chairM, x, 0.95, z - 0.9);
@@ -320,7 +322,7 @@ function dropLink(l) {
 }
 function dropEntity(e) {
   scene.remove(e.person);
-  e.person.traverse(o => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
+  e.person.traverse(o => { if (o.isMesh) { o.geometry.dispose(); if (!o.material.userData.shared) o.material.dispose(); } });
   e.label.remove();
   dropLink(e.link);
 }
@@ -381,7 +383,7 @@ function seatFor(di) {
 const WALK_SPEED = 7; // unidades por segundo
 const HANDOFF_MS = 700; // lo que tarda en dejar el resultado
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
-const folderMat = mat('#f6d27a');
+const folderMat = shared(mat('#f6d27a'));
 const toVec = ([x, z]) => new THREE.Vector3(x, 0, z);
 const seatXZ = e => [e.seat.x, e.seat.z];
 function walk(e, route, onEnd) {
@@ -392,8 +394,9 @@ function walk(e, route, onEnd) {
 }
 function takeSeat(e) {
   e.person.position.copy(e.seat); e.person.rotation.y = 0; e.at = 'desk'; sit(e.person, true);
-  DESKS[e.desk].ring.material.opacity = 0.85;
+  if (e.agent) lightRing(e);
 }
+function lightRing(e) { const { material } = DESKS[e.desk].ring; material.color.set(st(e.agent.status).c); material.opacity = 0.85; }
 function takeCafe(e) {
   const spot = CAFE_SPOTS[e.spot];
   e.person.position.set(spot.at[0], 0, spot.at[1]); e.person.rotation.y = spot.turn; e.at = 'cafe'; sit(e.person, !!spot.seated);
@@ -421,7 +424,8 @@ function deliver(e) {
   if (e.walk) { e.next = deliver; return; } // aún iba hacia su mesa
   e.at = 'fuera'; carry(e, true);
   walk(e, deskRoute(seatXZ(e)).reverse().slice(1), () => {
-    e.person.rotation.y = Math.PI / 4; // hacia Iris
+    const { x, z } = e.person.position;
+    e.person.rotation.y = Math.atan2(IRIS_POS.x - x, IRIS_POS.z - z); // hacia Iris
     e.pauseUntil = performance.now() + (calm.matches ? 0 : HANDOFF_MS);
     e.next = goRest;
   });
@@ -459,7 +463,7 @@ function syncEntities(room) {
     if (!e) {
       const person = makePerson(a.name), { slot, seat } = seatFor(di);
       const fresh = a.status === 'trabajando' && Date.now() - a.startedAt < 15000;
-      e = { person, label: makeLabel(false), desk: di, slot, seat, link: null, walk: null, next: null, pauseUntil: 0, spot: null, folder: null, at: 'desk' };
+      e = { person, label: makeLabel(false), desk: di, slot, seat, link: null, walk: null, next: null, pauseUntil: 0, spot: null, folder: null, at: 'fuera' };
       ents.set(a.id, e);
       if (fresh) { person.position.set(IRIS_POS.x + 0.2, 0, 1.1); walk(e, deskRoute(seatXZ(e)).slice(1), () => takeSeat(e)); }
       else if (a.status === 'terminado' && (e.spot = cafeSpot()) !== null) takeCafe(e);
@@ -469,8 +473,8 @@ function syncEntities(room) {
     const finished = a.status === 'terminado' && e.agent && e.agent.status === 'trabajando';
     e.agent = a;
     if (finished) deliver(e);
-    const s = st(a.status), col = colorFor(a.name), working = a.status === 'trabajando', kind = activityOf(a.lastTool);
-    if (e.at === 'desk') { desk.ring.material.color.set(s.c); desk.ring.material.opacity = 0.85; }
+    const col = colorFor(a.name), working = a.status === 'trabajando', kind = activityOf(a.lastTool);
+    if (e.at === 'desk') lightRing(e);
     desk.screen.show(working ? kind : a.status === 'fallido' ? 'fallido' : 'terminado');
     if (a.status === 'fallido' && a.turn === room.turn) desk.beacon.visible = true; // como la luz roja de la ciudad
     if (a.status === 'trabajando' && !e.link) e.link = makeLink(desk, col);
@@ -528,10 +532,12 @@ function refreshCity() {
     const el = floorLabel(f.key), n = f.people.length;
     el.className = `floor ${n ? 'busy' : ''} ${f.failed ? 'failed' : ''} ${f.key === selectedKey ? 'on' : ''} ${f.key === hovered ? 'hover' : ''}`;
     const state = [n ? `${n} trabajando` : '', f.failed ? 'con error' : ''].filter(Boolean).join(', ');
+    el._w = 0; // hay que volver a medirlo
     setHtml(el, `<span class="sd"></span><span class="name">${esc(f.name)}</span>${state ? `<em>· ${state}</em>` : ''}`);
     if (rebuilt || !el.isConnected) cityLabelsEl.append(el);
   }
   if (rebuilt && cityLabelsEl.contains(focused)) focused.focus(); // al recolocarlo pierde el foco
+  moreLabel._w = 0;
   moreLabel.textContent = `+${hidden} ${hidden === 1 ? 'proyecto' : 'proyectos'} en las pestañas`;
   if (hidden) cityLabelsEl.append(moreLabel); else moreLabel.remove();
   city.mark(selectedKey, hovered);
@@ -544,20 +550,22 @@ function frameCity() {
   if (!cams.city.zoomed) cams.city.viewSize = Math.max(30, city.height + 13);
   if (inCity()) { placeCamera(); resize(); }
 }
-// los rótulos van a la derecha del edificio, gire como gire
+// los rótulos van a la derecha del edificio, gire como gire, sin pisarse y sin salirse de la ventana
+const LABEL_GAP = 32, LABEL_EDGE = 10;
+const widthOf = el => el._w || (el._w = el.offsetWidth);
 function placeCityLabels() {
-  const anchors = city.anchors();
-  for (const { key, x, y, z } of anchors) {
-    const el = cityFloors.get(key); if (!el) continue;
+  const rows = city.anchors().reverse().flatMap(({ key, x, y, z }) => { // de arriba abajo
+    const el = cityFloors.get(key); if (!el) return [];
     let px = -Infinity, py = 0;
     for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
       tmpV.set(sx * x, y, sz * z).project(camera);
       if (tmpV.x > px) { px = tmpV.x; py = tmpV.y; }
     }
-    const at = { x: Math.round((px + 1) / 2 * innerWidth) + 14, y: Math.round((1 - py) / 2 * innerHeight) };
-    moveCityLabel(el, at);
-    if (key === anchors[0].key) moveCityLabel(moreLabel, { x: at.x, y: at.y + 34 });
-  }
+    return [{ el, x: (px + 1) / 2 * innerWidth + 14, y: (1 - py) / 2 * innerHeight }];
+  });
+  if (moreLabel.isConnected && rows.length) rows.push({ el: moreLabel, x: rows.at(-1).x, y: rows.at(-1).y + LABEL_GAP });
+  const ys = stackLabels(rows.map(r => r.y), LABEL_GAP, 100, innerHeight - 24);
+  rows.forEach(({ el, x }, i) => moveCityLabel(el, { x: Math.round(Math.max(LABEL_EDGE, Math.min(x, innerWidth - widthOf(el) - LABEL_EDGE))), y: Math.round(ys[i]) }));
 }
 function moveCityLabel(el, { x, y }) {
   if (el._x === x && el._y === y) return;
@@ -599,13 +607,14 @@ $('#city').addEventListener('click', () => setView(inCity() ? 'office' : 'city')
 
 // ---------------------------------------------------------------- luz según la hora
 const DAYLIGHT_MS = 5 * 60 * 1000;
-const DUSK = new THREE.Color('#ff9d5c'), MOON = new THREE.Color('#9db8ff');
+const DUSK = new THREE.Color('#ff9d5c'), MOON = new THREE.Color('#9db8ff'), NIGHT_SKY = new THREE.Color('#14213d');
 function applyDaylight() {
   const d = new Date(), { night, dusk, sun: sunK, hemi: hemiK } = lightAt(d.getHours() + d.getMinutes() / 60);
   for (const [s, h] of [[sun, hemi], [city.sun, city.hemi]]) {
     s.color.set(T.sunLight[0]).lerp(DUSK, dusk * 0.55).lerp(MOON, night * 0.5); s.intensity = T.sunLight[1] * sunK;
     h.intensity = T.hemiLight[2] * hemiK;
   }
+  winM.color.set(T.window).lerp(NIGHT_SKY, night * 0.85); winM.emissiveIntensity = 0.25 * (1 - night);
   lamps.setNight(night); city.setNight(night); wake(300);
 }
 
@@ -700,33 +709,11 @@ function renderPanels() {
 }
 
 // ---------------------------------------------------------------- captura (📷)
-// Compone en un PNG el fondo, la escena 3D y las etiquetas de nombre, y lo descarga.
 function capture() {
+  if (shadowsDirty) { renderer.shadowMap.needsUpdate = true; shadowsDirty = false; }
   renderer.render(inCity() ? city.scene : scene, camera);
-  const dpr = canvas.width / innerWidth;
-  const out = document.createElement('canvas');
-  out.width = canvas.width; out.height = canvas.height;
-  const ctx = out.getContext('2d');
-  const bg = ctx.createRadialGradient(out.width / 2, out.height * 0.3, 0, out.width / 2, out.height * 0.3, out.width * 0.75);
-  bg.addColorStop(0, T.background[0]); bg.addColorStop(0.55, T.background[1]); bg.addColorStop(1, T.background[2]);
-  ctx.fillStyle = bg; ctx.fillRect(0, 0, out.width, out.height);
-  ctx.drawImage(canvas, 0, 0);
-  ctx.font = `700 ${12 * dpr}px ${T.font || '"Segoe UI", system-ui, sans-serif'}`;
-  ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-  for (const el of (inCity() ? cityLabelsEl : labelsEl).children) {
-    if (el.style.display === 'none' || !el.textContent) continue;
-    const r = el.getBoundingClientRect(), x = (r.left + r.width / 2) * dpr, y = r.bottom * dpr;
-    const w = ctx.measureText(el.textContent).width + 18 * dpr;
-    ctx.fillStyle = el.classList.contains('boss') ? ((T.panel || {}).labelBoss || 'rgba(22,101,52,.92)') : ((T.panel || {}).label || 'rgba(12,24,17,.82)');
-    ctx.beginPath(); ctx.roundRect(x - w / 2, y - 22 * dpr, w, 20 * dpr, 10 * dpr); ctx.fill();
-    ctx.fillStyle = '#fff'; ctx.fillText(el.textContent, x, y - 5 * dpr);
-  }
   const cur = currentRoom();
-  const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-');
-  const a = document.createElement('a');
-  a.href = out.toDataURL('image/png');
-  a.download = `agentopolis-${inCity() ? 'ciudad' : cur ? cur.project : 'oficina'}-${stamp}.png`;
-  a.click();
+  downloadSnapshot({ canvas, background: T.background, labels: inCity() ? cityLabelsEl : labelsEl, name: inCity() ? 'ciudad' : cur ? cur.project : 'oficina' });
 }
 $('#snap').addEventListener('click', capture);
 $('#customize').addEventListener('click', () => openSetup(CFG));
@@ -867,7 +854,7 @@ function tick(now) {
       u.head.rotation.x = -0.15;
     }
     if (e.link) for (const pk of e.link.packets) pk.position.copy(e.link.curve.getPoint((t * 0.45 + pk.userData.o) % 1));
-    if (a.status === 'trabajando') desk.ring.material.opacity = 0.6 + Math.sin(t * 4 + e.desk) * 0.3;
+    if (a.status === 'trabajando' && e.at === 'desk') desk.ring.material.opacity = 0.6 + Math.sin(t * 4 + e.desk) * 0.3;
     placeLabel(e.label, p, 2.3);
   }
   draw(now, scene);
@@ -891,6 +878,7 @@ function tickCity(now, dt) {
   if (tween) stepTween(now);
   if (!inCity()) return; // acaba de entrar en una planta
   if (floorsBusy && !calm.matches) { driven += dt; city.drive(driven); }
+  city.look(cams.city.theta);
   placeCityLabels();
   draw(now, city.scene);
 }

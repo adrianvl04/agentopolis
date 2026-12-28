@@ -76,14 +76,15 @@ export function lightAt(hour) {
 
 // ---------------------------------------------------------------- recorridos por la planta, en [x, z]
 const HANDOFF = [-4.5, 1.1]; // junto a Iris
-const AISLE = 3.3, GATE_X = 3.7, BACK_AISLE = -9.2;
+const AISLE = 3.3, GATE_X = 3.7, BACK_AISLE = -9.2, CAFE_AISLE = 8.3;
+const BESIDE = 0.8; // hueco entre una silla y la mesa de al lado
 /** De Iris a un puesto por los pasillos, sin atravesar mesas ni mamparas. Al revés sirve para volver. */
 export function deskRoute([x, z]) {
   const side = Math.sign(x) || 1;
   const aisle = z < 0
-    ? [[-5.3, 0], [-5.1, -1.6], [-GATE_X, -AISLE], ...(side > 0 ? [[GATE_X, -AISLE]] : []), [side * GATE_X, BACK_AISLE], [x, BACK_AISLE]]
-    : [[-GATE_X, AISLE], [x, AISLE]];
-  return [HANDOFF, ...aisle, [x, z]];
+    ? [[-5.3, 0], [-5.1, -1.6], [-GATE_X, -AISLE], ...(side > 0 ? [[GATE_X, -AISLE]] : []), [side * GATE_X, BACK_AISLE], [x + BESIDE, BACK_AISLE]]
+    : [[-GATE_X, AISLE], [x + BESIDE, AISLE]];
+  return [HANDOFF, ...aisle, [x + BESIDE, z], [x, z]]; // a la silla se llega de lado: por detrás está el respaldo
 }
-/** De Iris a un sitio de la zona de café. */
-export const cafeRoute = spot => [HANDOFF, [-GATE_X, AISLE], [-GATE_X, 8.3], spot];
+/** De Iris a un sitio de la zona de café, por delante de las mesas. */
+export const cafeRoute = spot => [HANDOFF, [-GATE_X, AISLE], [-GATE_X, CAFE_AISLE], [spot[0], CAFE_AISLE], spot];

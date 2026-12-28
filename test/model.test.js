@@ -76,15 +76,17 @@ test('la luz baja de noche sin apagarse y el atardecer va en medio', async () =>
 test('los recorridos empiezan junto a Iris, acaban en su sitio y no cruzan las mesas ni las mamparas', async () => {
   const { deskRoute, cafeRoute } = await load();
   const pods = [[-8.5, -6.2], [8.5, -6.2], [-8.5, 6.2], [8.5, 6.2]];
-  // [xMin, xMax, zMin, zMax]: mesa de reuniones, Iris, tableros y mamparas (como en office.js)
-  const walls = [[-3.2, 3.2, -1.4, 1.4], [-4.3, -3.5, -0.4, 0.4], ...pods.flatMap(([px, pz]) => {
+  // [xMin, xMax, zMin, zMax]: mesa de reuniones, Iris, mesas del café, tableros, mamparas y respaldos (como en office.js)
+  const walls = [[-3.2, 3.2, -1.4, 1.4], [-4.3, -3.5, -0.4, 0.4], [-6.6, -5.4, 8.8, 10], [-2.6, -1.4, 8.8, 10], ...pods.flatMap(([px, pz]) => {
     const inner = px + (px < 0 ? 4.1 : -4.1);
-    return [[px - 3.7, px + 3.7, pz - 0.2, pz + 0.9], [px - 4.1, px + 4.1, pz + 1.12, pz + 1.18], [inner - 0.03, inner + 0.03, pz - 2.4, pz + 1.2]];
+    return [[px - 3.7, px + 3.7, pz - 0.2, pz + 0.9], [px - 4.1, px + 4.1, pz + 1.12, pz + 1.18], [inner - 0.03, inner + 0.03, pz - 2.4, pz + 1.2],
+      ...[-2.6, 0, 2.6].map(dx => [px + dx - 0.325, px + dx + 0.325, pz - 0.95, pz - 0.85])];
   })];
   const hits = ([ax, az], [bx, bz]) => Array.from({ length: 201 }, (_, i) => [ax + (bx - ax) * i / 200, az + (bz - az) * i / 200])
     .some(([x, z]) => walls.some(w => x > w[0] && x < w[1] && z > w[2] && z < w[3]));
   const seats = pods.flatMap(([px, pz]) => [-2.6, 0, 2.6].map(dx => [px + dx, pz - 0.55]));
-  for (const [route, end] of [...seats.map(s => [deskRoute(s), s]), [cafeRoute([-9, 9.4]), [-9, 9.4]]]) {
+  const cafe = [[-6.9, 9.4], [-5.1, 9.4], [-10.1, 10.05], [-8.9, 10.05], [-2.9, 9.4], [-1.1, 9.4]]; // CAFE_SPOTS
+  for (const [route, end] of [...seats.map(s => [deskRoute(s), s]), ...cafe.map(s => [cafeRoute(s), s])]) {
     assert.deepEqual(route.at(-1), end);
     for (let i = 1; i < route.length; i++) assert.ok(!hits(route[i - 1], route[i]), `${JSON.stringify(route)} tramo ${i}`);
   }
